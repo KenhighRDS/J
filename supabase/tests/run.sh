@@ -6,7 +6,9 @@ cd "$(dirname "$0")/.."
 DB=j_test_$$
 psql -v ON_ERROR_STOP=1 -q -d postgres -c "create database $DB" >/dev/null
 trap 'psql -q -d postgres -c "drop database if exists $DB" >/dev/null' EXIT
-psql -v ON_ERROR_STOP=1 -q -d "$DB" -c "create extension if not exists pgcrypto" -f tests/auth_stub.sql >/dev/null
+# like Supabase: pgcrypto in its own "extensions" schema, which the default search path includes
+psql -v ON_ERROR_STOP=1 -q -d postgres -c "alter database $DB set search_path = \"\$user\", public, extensions" >/dev/null
+psql -v ON_ERROR_STOP=1 -q -d "$DB" -c "create schema if not exists extensions" -c "create extension if not exists pgcrypto schema extensions" -f tests/auth_stub.sql >/dev/null
 for f in migrations/*.sql; do
   case "$f" in *_cron.sql|*_storage.sql) continue;; esac   # Supabase-only (pg_cron, storage schema)
   echo "  applying $(basename "$f")"

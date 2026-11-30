@@ -155,7 +155,7 @@ language sql stable security definer set search_path = public as $$
 $$;
 
 create or replace function public.tjr_new_worker_key() returns text
-language plpgsql security definer set search_path = public as $$
+language plpgsql security definer set search_path = public, extensions as $$
 declare k text := 'jt_' || encode(gen_random_bytes(24), 'hex');
 begin
   if not public.is_admin() then raise exception 'admin only' using errcode = '42501'; end if;
