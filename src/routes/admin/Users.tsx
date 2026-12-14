@@ -1,12 +1,13 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { accessLine } from "../../lib/channels";
 import { Button, Card, Empty, Field, Notice, Toggle } from "../../components/ui";
 import { callFunction, supabase } from "../../lib/supabase";
 import { agoShort } from "../../lib/format";
 import type { Device, Profile } from "../../lib/types";
 
-export interface Channel { key: string; label: string; kind: "forex" | "wann" | "stocks" | "crypto"; default_enabled: boolean; sort: number }
-const channelHint: Record<Channel["kind"], string> = { forex: "Forex signals from the EA", wann: "Game calls from Wann", stocks: "Stock picks after each US close", crypto: "Crypto picks, daily" };
-export interface UserRow extends Profile { devices: Pick<Device, "platform" | "last_seen">[]; on: Record<string, boolean>; tracker: { last_heartbeat: string | null } | null; stats: { taken: number; missed: number; skipped: number } }
+export interface Channel { key: string; label: string; kind: "forex" | "wann" | "stocks" | "crypto" | "terminal" | "copy"; default_enabled: boolean; sort: number }
+const channelHint: Record<Channel["kind"], string> = { forex: "Forex signals from the EA", wann: "Game calls from Wann", stocks: "Stock picks after each US close", crypto: "Crypto picks, daily", terminal: "Charts and trading through their own MT5, on the web", copy: "Your trades, sent as signals" };
+export interface UserRow extends Profile { devices: Pick<Device, "platform" | "last_seen">[]; on: Record<string, boolean>; until?: Record<string, string | null>; expired?: Record<string, boolean>; tracker: { last_heartbeat: string | null } | null; stats: { taken: number; missed: number; skipped: number } }
 
 export function Users({ me, preview }: { me: Profile; preview?: { users: UserRow[]; channels: Channel[] } }) {
   const [users, setUsers] = useState<UserRow[] | null>(preview?.users ?? null);
@@ -27,12 +28,14 @@ export function Users({ me, preview }: { me: Profile; preview?: { users: UserRow
       supabase.from("receipts").select("user_id,status").eq("kind", "ea"),
     ]);
     setChannels((cs ?? []) as Channel[]);
-    const switches = (us ?? []) as { user_id: string; channel_key: string; enabled: boolean }[];
+    const switches = (us ?? []) as { user_id: string; channel_key: string; enabled: boolean; expires_at: string | null; expired: boolean }[];
     const rows: UserRow[] = ((ps ?? []) as Profile[]).map((p) => {
       const mine = ((rs ?? []) as { user_id: string; status: string }[]).filter((r) => r.user_id === p.id);
       return { ...p,
         devices: ((ds ?? []) as { user_id: string; platform: "android" | "web"; last_seen: string }[]).filter((d) => d.user_id === p.id),
         on: Object.fromEntries(switches.filter((x) => x.user_id === p.id).map((x) => [x.channel_key, x.enabled])),
+        until: Object.fromEntries(switches.filter((x) => x.user_id === p.id).map((x) => [x.channel_key, x.expires_at])),
+        expired: Object.fromEntries(switches.filter((x) => x.user_id === p.id).map((x) => [x.channel_key, x.expired])),
         tracker: ((ts ?? []) as { user_id: string; last_heartbeat: string | null }[]).find((t) => t.user_id === p.id) ?? null,
         stats: { taken: mine.filter((r) => r.status === "taken" || r.status === "likely_taken").length, missed: mine.filter((r) => r.status === "missed" || r.status === "not_taken").length, skipped: mine.filter((r) => r.status === "skipped").length } };
     });
@@ -50,6 +53,9 @@ export function Users({ me, preview }: { me: Profile; preview?: { users: UserRow
     const { error } = await supabase.rpc("admin_set_channel", { p_user: u.id, p_channel: c.key, p_enabled: on }); if (error) throw new Error(error.message);
     if (on && c.kind === "wann") await callFunction("wann-sync", { catchup_user: u.id });   // send them the calls that are live right now
   }, `${c.label} ${on ? "on" : "off"} for ${u.name ?? u.email}${on && c.kind === "wann" ? ". Live calls sent" : ""}`);
+  const extend = (u: UserRow, c: Channel, months: 1 | 6 | 12) => act(`x${u.id}${c.key}`, async () => {
+    const { error } = await supabase.rpc("admin_extend_channel", { p_user: u.id, p_channel: c.key, p_months: months }); if (error) throw new Error(error.message);
+  }, `${c.label} for ${u.name ?? u.email}: ${months === 1 ? "1 month" : months === 6 ? "6 months" : "1 year"} from today`);
   const remove = (u: UserRow) => { if (!window.confirm(`Remove ${u.email}? They are signed out everywhere and stop getting pushes.`)) return; void act(`r${u.id}`, async () => { await callFunction("admin-remove-user", { user_id: u.id }); }, "Removed"); };
 
   if (!users) return null;
@@ -93,12 +99,27 @@ export function Users({ me, preview }: { me: Profile; preview?: { users: UserRow
                   <div className="border-t border-border px-4 py-3 space-y-3">
                     <div>
                       <p className="mb-1 text-[13px] text-muted">Signals this member gets</p>
-                      {channels.map((c) => (
-                        <div key={c.key} className="flex items-center justify-between gap-3 py-1.5">
-                          <div className="min-w-0"><p className="text-[15px]">{c.label}</p><p className="truncate text-[13px] text-muted">{channelHint[c.kind]}</p></div>
-                          <Toggle on={Boolean(u.on[c.key])} onChange={(v) => { void setChannel(u, c, v); }} label={`${c.label} for ${u.email}`} />
-                        </div>
-                      ))}
+                      {channels.map((c) => {
+                        const on = Boolean(u.on[c.key]), line = u.role === "admin" ? null : accessLine(on, u.until?.[c.key] ?? null, Boolean(u.expired?.[c.key]));
+                        return (
+                          <div key={c.key} className="border-b border-border/60 py-2 last:border-b-0">
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="min-w-0"><p className="text-[15px]">{c.label}</p><p className={`truncate text-[13px] ${u.expired?.[c.key] ? "text-sell" : "text-muted"}`}>{line ?? channelHint[c.kind]}</p></div>
+                              <Toggle on={on} onChange={(v) => { void setChannel(u, c, v); }} label={`${c.label} for ${u.email}`} />
+                            </div>
+                            {line ? (
+                              <div className="mt-1.5 flex flex-wrap items-center gap-1.5" role="group" aria-label={`How long ${u.email} keeps ${c.label}, from today`}>
+                                <span className="text-[12px] text-muted">From today:</span>
+                                {([1, 6, 12] as const).map((m) => (
+                                  <button key={m} type="button" disabled={busy === `x${u.id}${c.key}`} onClick={() => { void extend(u, c, m); }}
+                                    className="focus-ring h-8 rounded-full border border-border px-2.5 text-text hover:bg-surface-2 disabled:opacity-40"><span className="text-[13px]">{m === 1 ? "1 month" : m === 6 ? "6 months" : "1 year"}</span></button>
+                                ))}
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                      <p className="mt-2 text-[12px] text-muted">A switch lasts one month from the day it is turned on, then turns itself off. Admins do not run out.</p>
                     </div>
                     <p className="text-[13px] text-muted">History: {u.stats.taken} taken · {u.stats.missed} missed · {u.stats.skipped} skipped</p>
                     {u.id !== me.id && <Button variant="danger" type="button" full busy={busy === `r${u.id}`} onClick={() => remove(u)}>Remove {u.name ?? u.email}</Button>}
