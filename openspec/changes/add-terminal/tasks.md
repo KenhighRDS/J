@@ -1,0 +1,11 @@
+# Tasks
+- [x] 1. Migration: access expiry (`expires_at`, `has_channel`, `admin_set_channel`, `admin_extend_channel`, admin list)
+- [x] 2. Admin Users page: show the end date, 1 month / 6 months / 1 year
+- [x] 3. Migration: terminal tables, `terminal_sync`, web functions, `terminal` channel
+- [x] 4. SQL assertions: expiry, command lifecycle (once only, expiry, limits, ownership), shared feed
+- [x] 5. EA `ea/J_Terminal.mq5`
+- [x] 6. Analysis library with tests (indicators, patterns with replay test, trail rule)
+- [x] 7. Web page `/terminal` (web only): chart, watchlist, order ticket, positions, orders, activity, scanner, link setup
+- [x] 8. Render at 360 / 768 / 1280+ and fix
+- [x] 9. `docs/terminal.md`: setup, safety, limits
+- [ ] 10. Owner: compile the EA, link a DEMO account, confirm fills and trailing, then decide on live

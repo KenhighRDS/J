@@ -350,5 +350,239 @@ do $$ declare t _tjr; job jsonb; st jsonb; begin
   assert (job ->> 'id')::uuid = t.j and job ->> 'kind' = 'compare' and job -> 'version' -> 'config' ->> 'symbol' = 'NQ', 'the worker claims the job with its settings';
   assert public.tjr_claim_job() is null and (select status from public.tjr_jobs where id = t.j) = 'running', 'a job is handed out once';
 end $$;
+-- ---------- access that runs out ----------
+insert into auth.users (id, email) values ('77777777-7777-7777-7777-777777777777', 'month@example.com');
+update public.profiles set status = 'active' where email = 'month@example.com';
+do $$ declare m uuid := '77777777-7777-7777-7777-777777777777'; begin
+  assert public.has_channel(m, 'usdjpy') and not public.has_channel(m, 'terminal'), 'a new member has the defaults and nothing else';
+  assert public.channel_expiry(m, 'usdjpy') between now() + interval '27 days' and now() + interval '32 days', 'the defaults carry a date one month after joining';
+  update public.profiles set created_at = now() - interval '40 days' where id = m;
+  assert not public.has_channel(m, 'usdjpy'), 'the defaults run out a month after joining';
+end $$;
+set role authenticated; set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+do $$ declare m uuid := '77777777-7777-7777-7777-777777777777'; u timestamptz; ok boolean := false; begin
+  assert (select expired and not enabled from public.admin_user_channels() where user_id = m and channel_key = 'usdjpy'), 'the admin sees that it ran out';
+  perform public.admin_set_channel(m, 'usdjpy', true);
+  select expires_at into u from public.admin_user_channels() where user_id = m and channel_key = 'usdjpy';
+  assert public.has_channel(m, 'usdjpy') and u between now() + interval '27 days' and now() + interval '32 days', 'switching on gives one month';
+  u := public.admin_extend_channel(m, 'usdjpy', 12);
+  assert u > now() + interval '360 days', 'one year from today';
+  perform public.admin_set_channel(m, 'usdjpy', true);
+  assert (select expires_at from public.admin_user_channels() where user_id = m and channel_key = 'usdjpy') = u, 'switching on something already running keeps its date';
+  assert public.admin_extend_channel(m, 'usdjpy', 6) between now() + interval '175 days' and now() + interval '190 days', 'six months from today';
+  begin perform public.admin_extend_channel(m, 'usdjpy', 3); exception when others then ok := true; end;
+  assert ok, 'only 1, 6 or 12 months';
+  perform public.admin_set_channel(m, 'usdjpy', false);
+  assert not public.has_channel(m, 'usdjpy') and (select expires_at is null and not expired from public.admin_user_channels() where user_id = m and channel_key = 'usdjpy'), 'off has no date';
+  perform public.admin_extend_channel(m, 'gold', 1);
+  assert public.admin_extend_channel('11111111-1111-1111-1111-111111111111', 'gold', 1) is null and public.has_channel('11111111-1111-1111-1111-111111111111', 'gold'), 'an admin never runs out';
+end $$;
+reset role;
+update public.user_channels set expires_at = now() - interval '1 minute' where user_id = '77777777-7777-7777-7777-777777777777' and channel_key = 'gold';
+do $$ begin
+  assert not public.has_channel('77777777-7777-7777-7777-777777777777', 'gold'), 'a switch stops working the moment its date passes';
+  assert not exists (select 1 from public.channel_users('gold') u where u = '77777777-7777-7777-7777-777777777777'), 'and its signals stop reaching the member';
+end $$;
+set role authenticated; set request.jwt.claim.sub = '77777777-7777-7777-7777-777777777777';
+do $$ declare ok boolean := false; begin
+  begin perform public.admin_extend_channel('77777777-7777-7777-7777-777777777777', 'gold', 12); exception when insufficient_privilege then ok := true; end;
+  assert ok, 'a member cannot extend their own access';
+end $$;
+reset role;
+
+-- ---------- terminal ----------
+create temp table _term (who text primary key, k text);
+grant all on _term to authenticated;
+set role anon;
+do $$ declare ok boolean := false; begin
+  assert public.terminal_sync('jx_wrongwrongwrongwrongwrong', '{}') = 'err|key', 'an unknown key gets nothing';
+  begin perform public.terminal_state(); exception when insufficient_privilege then ok := true; end;
+  assert ok, 'the page functions are closed to anonymous callers';
+end $$;
+set role authenticated; set request.jwt.claim.sub = '33333333-3333-3333-3333-333333333333';
+do $$ declare ok int := 0; begin
+  begin perform public.terminal_state(); exception when insufficient_privilege then ok := ok + 1; end;
+  begin perform public.terminal_new_key(); exception when insufficient_privilege then ok := ok + 1; end;
+  assert ok = 2, 'a member without the terminal switch gets nothing';
+end $$;
+set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+select public.admin_set_channel('22222222-2222-2222-2222-222222222222', 'terminal', true);
+insert into _term select 'admin', public.terminal_new_key();
+do $$ declare st jsonb; ok boolean := false; begin
+  st := public.terminal_state();
+  assert (st ->> 'linked')::boolean and (st ->> 'own')::boolean and not (st ->> 'online')::boolean, 'linked, but MT5 has not called yet';
+  begin perform public.terminal_order('XAUUSD', 'buy', 'market', 0.10); exception when others then ok := sqlerrm like 'MT5 is offline%'; end;
+  assert ok, 'no order while MT5 is offline';
+end $$;
+reset role;
+do $$ declare k text := (select t.k from _term t where t.who = 'admin'); r text; begin
+  assert (select key_hash <> k and is_house from public.terminal_links where user_id = '11111111-1111-1111-1111-111111111111'), 'only the hash is kept; the first admin link is the house feed';
+  delete from public.terminal_watchers;   -- the page was closed: nobody is watching
+  r := public.terminal_sync(k, '{"v":"1.00","acct":{"login":"5001","server":"Demo-Server","company":"Broker","cur":"USD","bal":10000,"eq":10000,"free":10000,"lev":100,"trade":true,"hedge":true},
+    "mw":["XAUUSD","USDJPY.s"],"sym":[{"s":"XAUUSD","dg":2,"pt":0.01,"ts":0.01,"tv":1,"cs":100,"vmin":0.01,"vmax":100,"vstep":0.01,"sl":0}],
+    "q":[{"s":"XAUUSD","b":2400.00,"a":2400.30,"t":1765700000}],"pos":[],"ord":[]}');
+  assert r = 'cfg|0|3000|0|0.10|5|0|0|0|14|H1|2.0|1.0|0.25', format('first answer: settings only, slow pace, trading and trailing off: %s', r);
+end $$;
+set role authenticated; set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+do $$ declare st jsonb; n int := 0; cid uuid; begin
+  st := public.terminal_state('XAUUSD', 'H1');
+  assert (st ->> 'online')::boolean and st -> 'account' ->> 'server' = 'Demo-Server' and (st -> 'account' ->> 'house')::boolean, 'the page sees the account';
+  assert st -> 'symbols' -> 0 ->> 's' = 'XAUUSD' and (st -> 'symbols' -> 0 ->> 'ask')::numeric = 2400.30, 'and the price of the open chart';
+  assert public.terminal_market_watch() = array['XAUUSD', 'USDJPY.s'], 'and the symbols MT5 has';
+  begin perform public.terminal_order('XAUUSD', 'buy', 'market', 0.10); exception when others then if sqlerrm like 'Trading from J is switched off%' then n := n + 1; end if; end;
+  perform public.terminal_save_settings('{"trading_enabled":true,"max_lot":0.5,"trail_enabled":true}');
+  perform public.terminal_set_watch(array['XAUUSD', 'USDJPY.s']);
+  begin perform public.terminal_order('XAUUSD', 'buy', 'market', 0.60); exception when others then if sqlerrm like 'Above your limit%' then n := n + 1; end if; end;
+  begin perform public.terminal_order('XAUUSD', 'buy', 'market', 0.105); exception when others then if sqlerrm like 'Lot size must move%' then n := n + 1; end if; end;
+  begin perform public.terminal_order('XAUUSD', 'buy', 'market', 0.10, null, 2401); exception when others then if sqlerrm like 'The stop is on the wrong side%' then n := n + 1; end if; end;
+  begin perform public.terminal_order('XAUUSD', 'sell', 'market', 0.10, null, null, 2401); exception when others then if sqlerrm like 'The target is on the wrong side%' then n := n + 1; end if; end;
+  begin perform public.terminal_order('XAUUSD', 'buy', 'limit', 0.10, 2405); exception when others then if sqlerrm like 'That price is on the wrong side%' then n := n + 1; end if; end;
+  begin perform public.terminal_order('EURUSD', 'buy', 'market', 0.10); exception when others then if sqlerrm like 'MT5 has not sent this symbol%' then n := n + 1; end if; end;
+  assert n = 7, format('every bad order is refused with its reason (%s of 7)', n);
+  cid := public.terminal_order('XAUUSD', 'buy', 'market', 0.10, null, 2390, 2420);
+  insert into _term values ('cmd1', cid::text);
+  n := 0;
+  begin perform public.terminal_order('XAUUSD', 'buy', 'market', 0.10, null, 2390, 2420); exception when others then if sqlerrm like 'The same order was just sent%' then n := 1; end if; end;
+  assert n = 1, 'a double click is one trade';
+  assert (select count(*) from jsonb_array_elements(public.terminal_state('XAUUSD', 'H1') -> 'commands') c where c ->> 'status' = 'queued') = 1, 'the page shows it waiting';
+end $$;
+reset role;
+do $$ declare k text := (select t.k from _term t where t.who = 'admin'); cid text := (select t.k from _term t where t.who = 'cmd1'); r text; begin
+  r := public.terminal_sync(k, '{"q":[{"s":"XAUUSD","b":2400.10,"a":2400.40,"t":1765700001}]}');
+  assert r like 'cfg|1|500|1|0.5|5|0|1|0|14|H1|2.0|1.0|0.25;w|%' and r like '%;f|XAUUSD|H1%', format('someone is watching: fast pace, quotes and the open chart: %s', r);
+  assert r like '%;c|' || cid || '|market|XAUUSD|buy|market|0.10|0|2390|2420|0|%', format('the order is handed to MT5: %s', r);
+  assert (select status = 'sent' from public.terminal_commands where id = cid::uuid) is not false, 'sent';
+  r := public.terminal_sync(k, '{}');
+  assert r not like '%;c|%', 'and never handed over twice';
+  r := public.terminal_sync(k, ('{"res":[{"id":"' || cid || '","ok":true,"rc":10009,"msg":"Request completed","ticket":555,"price":2400.42,"vol":0.10}],
+    "pos":[{"t":555,"s":"XAUUSD","d":"buy","v":0.10,"o":2400.42,"sl":2390,"tp":2420,"p":2400.10,"pl":-3.2,"sw":0,"m":770077,"c":"J:abc","at":1765700002}],"ord":[]}')::jsonb);
+  assert (select c.status = 'done' and c.ticket = 555 and c.fill_price = 2400.42 and c.retcode = 10009 from public.terminal_commands c where c.id = cid::uuid), 'filled: ticket and price recorded';
+end $$;
+set role authenticated; set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+do $$ declare st jsonb; cid uuid; n int := 0; begin
+  st := public.terminal_state('XAUUSD', 'H1');
+  assert jsonb_array_length(st -> 'positions') = 1 and (st -> 'positions' -> 0 ->> 'ticket')::bigint = 555 and st -> 'commands' -> 0 ->> 'status' = 'done', 'the page shows the fill and the open trade';
+  begin perform public.terminal_modify(555, 2401, null); exception when others then if sqlerrm like 'The stop is on the wrong side of the price%' then n := n + 1; end if; end;
+  begin perform public.terminal_modify(555, null, 2399); exception when others then if sqlerrm like 'The target is on the wrong side of the price%' then n := n + 1; end if; end;
+  assert n = 2, 'a stop or target on the wrong side of the price is refused with a plain reason';
+  n := 0;
+  cid := public.terminal_modify(555, 2395, null);
+  insert into _term values ('cmd2', cid::text);
+  begin perform public.terminal_modify(555, 2396, null); exception when others then if sqlerrm like 'A change to this trade is still in progress%' then n := n + 1; end if; end;
+  begin perform public.terminal_close(555); exception when others then if sqlerrm like 'A change to this trade is still in progress%' then n := n + 1; end if; end;
+  begin perform public.terminal_close(999); exception when others then if sqlerrm like 'That trade is no longer open%' then n := n + 1; end if; end;
+  assert n = 3, 'one change at a time per trade, and only on trades that exist';
+end $$;
+reset role;
+do $$ declare k text := (select t.k from _term t where t.who = 'admin'); cid text := (select t.k from _term t where t.who = 'cmd2'); r text; begin
+  assert (select count(*) = 1 from public.terminal_commands c where c.kind = 'modify'), 'and the refused changes never became commands';
+  r := public.terminal_sync(k, '{}');
+  assert r like '%;c|' || cid || '|modify|XAUUSD|buy||0|0|2395|0|555|%', format('the stop change is handed over: %s', r);
+  r := public.terminal_sync(k, ('{"res":[{"id":"' || cid || '","ok":false,"rc":10016,"msg":"Invalid stops","ticket":555,"price":0,"vol":0}]}')::jsonb);
+  assert (select c.status = 'rejected' and c.message = 'Invalid stops' and c.retcode = 10016 from public.terminal_commands c where c.id = cid::uuid), 'a refusal is shown with the broker''s reason';
+end $$;
+-- never late: an order MT5 did not take in time is dead, and an unanswered one says so
+set role authenticated; set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+insert into _term select 'cmd3', public.terminal_order('XAUUSD', 'buy', 'limit', 0.20, 2380, 2370, 2400)::text;
+insert into _term select 'cmd4', public.terminal_close(555, 0.05)::text;
+reset role;
+update public.terminal_commands set expires_at = now() - interval '1 second' where id = (select t.k::uuid from _term t where t.who = 'cmd3');
+do $$ declare k text := (select t.k from _term t where t.who = 'admin'); c3 uuid := (select t.k::uuid from _term t where t.who = 'cmd3'); c4 uuid := (select t.k::uuid from _term t where t.who = 'cmd4'); r text; begin
+  r := public.terminal_sync(k, '{}');
+  assert r not like '%' || c3 || '%' and (select status = 'expired' and message like 'MT5 did not pick it up%' from public.terminal_commands where id = c3), 'a late order is never handed over';
+  assert r like '%;c|' || c4 || '|close|XAUUSD|buy||0.05|0|0|0|555|%', format('a partial close carries its size: %s', r);
+  update public.terminal_commands set sent_at = now() - interval '40 seconds' where id = c4;
+  r := public.terminal_sync(k, '{}');
+  assert (select status = 'expired' and message like 'No answer from MT5%' from public.terminal_commands where id = c4), 'no answer is reported as no answer';
+  r := public.terminal_sync(k, ('{"res":[{"id":"' || c4 || '","ok":true,"rc":10009,"msg":"Request completed","ticket":555,"price":2401.00,"vol":0.05}]}')::jsonb);
+  assert (select status = 'done' and fill_volume = 0.05 from public.terminal_commands where id = c4), 'a late answer still tells the truth';
+end $$;
+-- candles: asked once, served, then read
+set role authenticated; set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+do $$ declare st jsonb; cd jsonb; n int := 0; begin
+  st := public.terminal_state('XAUUSD', 'H1');
+  assert (st ->> 'linked')::boolean and not (st ->> 'own')::boolean and st ? 'symbols' and not st ? 'positions' and not st ? 'account' and not st ? 'commands',
+    'a member without their own MT5 sees prices only: never the owner''s account, trades or orders';
+  begin perform public.terminal_order('XAUUSD', 'buy', 'market', 0.10); exception when others then if sqlerrm like 'Link your MT5 first%' then n := n + 1; end if; end;
+  begin perform public.terminal_close(555); exception when others then if sqlerrm like 'Link your MT5 first%' then n := n + 1; end if; end;
+  begin perform public.terminal_modify(555, 2000, null); exception when others then if sqlerrm like 'Link your MT5 first%' then n := n + 1; end if; end;
+  begin perform public.terminal_save_settings('{"trading_enabled":false}'); exception when insufficient_privilege then n := n + 1; end;
+  assert n = 4, format('and cannot touch the owner''s MT5 (%s of 4)', n);
+  cd := public.terminal_candles('XAUUSD', 'H1', 300);
+  assert (cd ->> 'pending')::boolean and jsonb_array_length(cd -> 'bars') = 0, 'candles are asked from MT5';
+end $$;
+reset role;
+do $$ declare k text := (select t.k from _term t where t.who = 'admin'); r text; begin
+  r := public.terminal_sync(k, '{}');
+  assert r like '%;b|XAUUSD|H1|300%', format('MT5 is asked for the candles: %s', r);
+  r := public.terminal_sync(k, '{"bars":[{"s":"XAUUSD","tf":"H1","full":true,"r":[[1765692000,2395,2399,2394,2398,120],[1765695600,2398,2402,2397,2401,150],[1765699200,2401,2403,2399,2400.1,40]]}]}');
+  assert r not like '%;b|XAUUSD|H1%', 'once served it is not asked again';
+  r := public.terminal_sync(k, '{"bars":[{"s":"XAUUSD","tf":"H1","r":[[1765699200,2401,2404,2399,2403.5,55]]}]}');
+end $$;
+set role authenticated; set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+do $$ declare cd jsonb; st jsonb; begin
+  cd := public.terminal_candles('XAUUSD', 'H1', 300);
+  assert not (cd ->> 'pending')::boolean and jsonb_array_length(cd -> 'bars') = 3 and (cd -> 'bars' -> 2 ->> 4)::numeric = 2403.5 and (cd -> 'bars' -> 0 ->> 0)::bigint = 1765692000,
+    'candles come back oldest first, the live one updated in place';
+  st := public.terminal_state('XAUUSD', 'H1');
+  assert jsonb_array_length(st -> 'tail') = 3 and (st -> 'tail' -> 2 ->> 2)::numeric = 2404, 'and the open chart gets its last bars with every poll';
+end $$;
+-- once MT5 has sent its Market Watch, a chart can be asked for only if the symbol is in it
+reset role;
+do $$ declare k text := (select t.k from _term t where t.who = 'admin'); r text; begin
+  r := public.terminal_sync(k, '{"mw":["XAUUSD","EURUSD","bad|name;x"]}');
+  assert (select market_watch = array['XAUUSD','EURUSD'] from public.terminal_links where is_house), 'the Market Watch is stored, odd names dropped';
+end $$;
+set role authenticated; set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+do $$ declare st jsonb; n int := 0; begin
+  begin perform public.terminal_candles('BTCUSD', 'H1', 300); exception when others then if sqlerrm like 'BTCUSD is not in the Market Watch%' then n := n + 1; end if; end;
+  assert n = 1, 'a member cannot make the linked MT5 load a symbol it does not list';
+  st := public.terminal_state('BTCUSD', 'H1');
+  assert jsonb_array_length(st -> 'tail') = 0, 'and an unlisted chart is not opened';
+  perform public.terminal_candles('EURUSD', 'H1', 300);
+end $$;
+reset role;
+do $$ declare k text := (select t.k from _term t where t.who = 'admin'); r text; begin
+  r := public.terminal_sync(k, '{}');
+  assert r not like '%BTCUSD%' and r like '%;b|EURUSD|H1|300%', format('only the listed chart reaches MT5: %s', r);
+  r := public.terminal_sync(k, '{"bars":[{"s":"EURUSD","tf":"H1","full":true,"r":[[1765692000,1.1,1.2,1.0,1.1,5]]}]}');
+end $$;
+set role authenticated; set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+-- a second member links their own MT5: two accounts that can never reach each other
+insert into _term select 'sub', public.terminal_new_key();
+reset role;
+do $$ declare k text := (select t.k from _term t where t.who = 'sub'); r text; begin
+  assert (select not is_house from public.terminal_links where user_id = '22222222-2222-2222-2222-222222222222'), 'a member''s link is not the house feed';
+  r := public.terminal_sync(k, '{"v":"1.00","acct":{"login":"9002","server":"Other-Server","cur":"EUR","bal":500,"eq":500,"trade":true},"pos":[],"ord":[]}');
+  assert r like 'cfg|%', 'their EA is accepted';
+end $$;
+set role authenticated; set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+do $$ declare st jsonb; n int := 0; begin
+  st := public.terminal_state();
+  assert (st ->> 'own')::boolean and st -> 'account' ->> 'server' = 'Other-Server' and jsonb_array_length(st -> 'positions') = 0 and jsonb_array_length(st -> 'commands') = 0,
+    'they see their own account and none of the owner''s trades or orders';
+  begin perform public.terminal_close(555); exception when others then if sqlerrm like 'That trade is no longer open%' then n := n + 1; end if; end;
+  begin perform public.terminal_modify(555, 2000, null); exception when others then if sqlerrm like 'That trade is no longer open%' then n := n + 1; end if; end;
+  assert n = 2, 'the owner''s ticket does not exist for them';
+end $$;
+set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+select public.admin_set_channel('22222222-2222-2222-2222-222222222222', 'terminal', false);
+reset role;
+do $$ declare k text := (select t.k from _term t where t.who = 'sub'); begin
+  assert public.terminal_sync(k, '{}') = 'err|access', 'switching the terminal off for a member stops their EA at once';
+  update public.terminal_links set last_sync = now() - interval '20 seconds' where user_id = '11111111-1111-1111-1111-111111111111';
+end $$;
+set role authenticated; set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+do $$ declare ok boolean := false; begin
+  begin perform public.terminal_close(555); exception when others then ok := sqlerrm like 'MT5 is offline%'; end;
+  assert ok and not (public.terminal_state() ->> 'online')::boolean, 'ten seconds of silence from MT5 and J takes no more orders';
+  ok := false;
+  begin perform 1 from public.terminal_links; exception when insufficient_privilege then ok := true; end;
+  assert ok, 'the tables themselves are closed to the app';
+  ok := false;
+  begin insert into public.terminal_commands (link_id, user_id, kind, expires_at) select id, user_id, 'close', now() from public.terminal_links; exception when insufficient_privilege then ok := true; end;
+  assert ok, 'nobody can write a command except through the checked functions';
+end $$;
+reset role;
 rollback;
 select 'ALL ASSERTIONS PASSED' as result;

@@ -3,12 +3,14 @@ import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { AmountSheet } from "./AmountSheet";
 import type { Profile } from "../lib/types";
 import { hasForex } from "../lib/channels";
+import { isNative } from "../lib/platform";
 
 const Icon = {
   signals: (a: boolean) => <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={a ? 2.2 : 1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4" /></svg>,
   wann: (a: boolean) => <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={a ? 2.2 : 1.8} strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 7.5l4 2.9-1.5 4.7h-5L8 10.4zM12 3v4.5M3.6 9.6L8 10.4M20.4 9.6L16 10.4M6.7 19.2l2.8-4.1M17.3 19.2l-2.8-4.1" /></svg>,
   stocks: (a: boolean) => <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={a ? 2.2 : 1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M4 18l5-6 4 3 7-9" /><path d="M15 6h5v5" /></svg>,
   crypto: (a: boolean) => <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={a ? 2.2 : 1.8} strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M9.5 8h4a2 2 0 0 1 0 4h-4zM9.5 12h4.6a2 2 0 0 1 0 4H9.5zM9.5 8v8M11 6.4V8M13 6.4V8M11 16v1.6M13 16v1.6" /></svg>,
+  terminal: (a: boolean) => <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={a ? 2.2 : 1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M7 4v3M7 14v6M17 4v5M17 16v4" /><rect x="5" y="7" width="4" height="7" rx="1" /><rect x="15" y="9" width="4" height="7" rx="1" /></svg>,
   settings: (a: boolean) => <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={a ? 2.2 : 1.8} strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>,
   admin: (a: boolean) => <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={a ? 2.2 : 1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z" /></svg>,
 };
@@ -30,6 +32,7 @@ export function Shell({ profile, reload, previewAsk, channels }: { profile: Prof
       : has("wann") ? [{ to: "/wann", label: "Wann", icon: Icon.wann, also: [] as string[] }] : []),
     ...(has("stocks") ? [{ to: "/stocks", label: "Stocks", icon: Icon.stocks, also: [] as string[] }] : []),
     ...(has("crypto") ? [{ to: "/crypto", label: "Crypto", icon: Icon.crypto, also: [] as string[] }] : []),
+    ...(!isNative && channels !== undefined && has("terminal") ? [{ to: "/terminal", label: "Terminal", icon: Icon.terminal, also: [] as string[] }] : []),   // web only
     { to: "/settings", label: "Settings", icon: Icon.settings, also: ["/reports", "/portfolio"] },   // reports and the portfolio open from Settings
     ...(profile.role === "admin" ? [{ to: "/admin", label: "Admin", icon: Icon.admin, also: [] as string[] }] : []),
   ];
@@ -41,7 +44,7 @@ export function Shell({ profile, reload, previewAsk, channels }: { profile: Prof
       <AmountSheet open={askAmount} onClose={() => setAskLater(true)} amount={profile.default_amount ?? 100} onSaved={reload ?? (async () => undefined)} first preview={previewAsk} />
       {!fullScreen && (
         <nav className="shrink-0 border-t border-border bg-bg pb-[env(safe-area-inset-bottom)]" aria-label="Main">
-          <div className="mx-auto flex max-w-md">
+          <div className="mx-auto flex max-w-lg">
             {tabs.map((t) => {
               const under = t.also.some((p) => pathname === p || pathname.startsWith(`${p}/`));   // a page that lives under this tab
               return (

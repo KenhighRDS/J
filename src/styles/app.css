@@ -35,6 +35,8 @@ body { font-family: var(--font-sans); -webkit-font-smoothing: antialiased; -webk
 @keyframes j-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 .pulse { animation: j-pulse 1.6s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .fade-up, .pulse { animation: none; } }
-input, button { font: inherit; }
+input:not(.jt *), button:not(.jt *) { font: inherit; }
+/* Inside the terminal the same reset sits in the base layer, so its size and typeface utilities apply to buttons and inputs. */
+@layer base { .jt input, .jt button { font: inherit; } }
 input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; }
 .focus-ring:focus-visible { outline: 2px solid #bfc3c9; outline-offset: 2px; }

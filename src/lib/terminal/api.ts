@@ -1,0 +1,115 @@
+// The terminal page's talk with J: one poll for everything on screen, and one call per action.
+import { useCallback, useEffect, useRef, useState } from "react";
+import { supabase, supabaseAnonKey, supabaseUrl } from "../supabase";
+import type { Bar } from "./types";
+import { isBusy, toBars, type Command, type PendingOrder, type Position, type SymbolInfo } from "./math";
+
+export const TIMEFRAMES = ["M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1"] as const;
+export type Tf = (typeof TIMEFRAMES)[number];
+
+export type Account = {
+  login: string | null; server: string | null; company: string | null; currency: string | null; balance: number | null; equity: number | null;
+  margin: number | null; margin_free: number | null; leverage: number | null; trade_allowed: boolean | null; hedging: boolean | null; ea_version: string | null; house: boolean;
+};
+export type Settings = {
+  trading_enabled: boolean; max_lot: number; max_positions: number; daily_loss_limit: number;
+  trail_enabled: boolean; trail_scope: "manual" | "all"; trail_atr_period: number; trail_atr_tf: string; trail_atr_mult: number; trail_start_atr: number; trail_step_atr: number;
+};
+export type TerminalEvent = { id: number; at: string; kind: string; body: string };
+export type TerminalState = {
+  linked: boolean; own: boolean; online?: boolean; last_sync?: string | null; watch?: string[]; symbols?: SymbolInfo[]; tail?: number[][];
+  account?: Account; settings?: Settings; positions?: Position[]; orders?: PendingOrder[]; commands?: Command[]; events?: TerminalEvent[];
+};
+
+async function rpc<T>(fn: string, args?: Record<string, unknown>): Promise<T> {
+  const { data, error } = await supabase.rpc(fn, args);
+  if (error) throw new Error(error.message);
+  return data as T;
+}
+
+export const api = {
+  state: (symbol: string | null, tf: Tf | null) => rpc<TerminalState>("terminal_state", { p_symbol: symbol, p_tf: tf }),
+  candles: async (symbol: string, tf: Tf, count = 500) => {
+    const r = await rpc<{ linked: boolean; pending: boolean; bars: number[][] }>("terminal_candles", { p_symbol: symbol, p_tf: tf, p_count: count });
+    return { pending: r.pending, bars: toBars(r.bars ?? []) };
+  },
+  marketWatch: () => rpc<string[]>("terminal_market_watch"),
+  setWatch: (symbols: string[]) => rpc<null>("terminal_set_watch", { p_symbols: symbols }),
+  saveSettings: (p: Partial<Settings>) => rpc<null>("terminal_save_settings", { p }),
+  newKey: () => rpc<string>("terminal_new_key"),
+  unlink: () => rpc<null>("terminal_unlink"),
+  order: (a: { symbol: string; side: "buy" | "sell"; type: "market" | "limit" | "stop"; lots: number; price: number | null; sl: number | null; tp: number | null }) =>
+    rpc<string>("terminal_order", { p_symbol: a.symbol, p_side: a.side, p_type: a.type, p_volume: a.lots, p_price: a.price, p_sl: a.sl, p_tp: a.tp }),
+  modify: (ticket: number, sl: number | null, tp: number | null, price: number | null = null) => rpc<string>("terminal_modify", { p_ticket: ticket, p_sl: sl, p_tp: tp, p_price: price }),
+  close: (ticket: number, lots: number | null = null) => rpc<string>("terminal_close", { p_ticket: ticket, p_volume: lots }),
+  cancel: (ticket: number) => rpc<string>("terminal_cancel", { p_ticket: ticket }),
+};
+export type TerminalApi = typeof api;
+
+/** What the EA needs, as one line to paste: where J is, the app's public key, and this member's link key. */
+export const connectionCode = (key: string) => `${supabaseUrl}|${supabaseAnonKey}|${key}`;
+export const webRequestUrl = supabaseUrl;
+
+/** Everything on screen, refreshed once a second while the tab is visible (three times a second while an order is on its way).
+ *  The poll is also what tells MT5 that somebody is watching. */
+export function useTerminalState(symbol: string | null, tf: Tf | null, source: Pick<TerminalApi, "state"> = api) {
+  const [state, setState] = useState<TerminalState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [stateFor, setStateFor] = useState("");   // which chart the answer's live bars belong to
+  const want = useRef({ symbol, tf });
+  want.current = { symbol, tf };
+  const kick = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    let alive = true, timer: ReturnType<typeof setTimeout> | undefined, running = false, busy = false;
+    const run = async () => {
+      if (!alive || running) return;
+      if (document.hidden) { timer = setTimeout(run, 1000); return; }
+      running = true;
+      try {
+        const asked = `${want.current.symbol}|${want.current.tf}`;
+        const s = await source.state(want.current.symbol, want.current.tf);
+        if (!alive) return;
+        busy = (s.commands ?? []).some(isBusy);
+        setState(s); setStateFor(asked); setError(null);
+      } catch (e) {
+        if (alive) setError(e instanceof Error ? e.message : "No connection.");
+      } finally {
+        running = false;
+        if (alive) timer = setTimeout(run, busy ? 300 : 1000);
+      }
+    };
+    kick.current = () => { clearTimeout(timer); void run(); };
+    void run();
+    const onVisible = () => { if (!document.hidden) kick.current(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { alive = false; clearTimeout(timer); document.removeEventListener("visibilitychange", onVisible); };
+  }, [source]);
+  const refresh = useCallback(() => kick.current(), []);
+  return { state, stateFor, error, refresh };
+}
+
+/** Candles for one chart. Shows what J already has at once, then asks again until MT5 has sent a fresh set. */
+export function useCandles(symbol: string | null, tf: Tf, source: Pick<TerminalApi, "candles"> = api) {
+  const [bars, setBars] = useState<Bar[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!symbol) { setBars([]); return; }
+    let alive = true, timer: ReturnType<typeof setTimeout> | undefined, tries = 0;
+    setBars([]); setLoading(true); setError(null);
+    const load = async () => {
+      try {
+        const r = await source.candles(symbol, tf, 600);
+        if (!alive) return;
+        if (r.bars.length) setBars(r.bars);
+        if (r.pending && ++tries < 25) timer = setTimeout(load, 1000);
+        else { setLoading(false); if (!r.bars.length) setError(r.pending ? "MT5 has not sent candles for this chart. Is it online?" : "MT5 has no history for this chart."); }
+      } catch (e) {
+        if (alive) { setLoading(false); setError(e instanceof Error ? e.message : "No connection."); }
+      }
+    };
+    void load();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [symbol, tf, source]);
+  return { bars, loading, error };
+}

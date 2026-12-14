@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useSession, useProfile } from "./lib/auth";
 import { isConfigured } from "./lib/supabase";
@@ -24,6 +25,10 @@ import { ReportRoute } from "./routes/Report";
 import { Settings } from "./routes/Settings";
 import { Admin } from "./routes/Admin";
 import { Logo, Spinner } from "./components/ui";
+import { isNative } from "./lib/platform";
+
+// the terminal (charts, trading) is a web page only, and loads its chart code only when it is opened
+const Terminal = lazy(() => import("./routes/terminal/Terminal").then((m) => ({ default: m.Terminal })));
 
 function Splash() {
   return <div className="app-frame items-center justify-center"><Logo size={72} className="pulse" /></div>;
@@ -58,7 +63,7 @@ export default function App() {
   }
   // wait for the member's signals too: the routes below depend on them, and a notification link must not be lost meanwhile
   if (!profile || channels == null) return <div className="app-frame items-center justify-center"><Spinner /></div>;
-  const home = homeFor(channels);
+  const home = homeFor(channels, !isNative);
   return (
     <BiometricGate>
       <AndroidBar />
@@ -74,6 +79,7 @@ export default function App() {
           {has("stocks") && <Route path="/stocks/:id" element={<StockRoute profile={profile} />} />}
           {has("crypto") && <Route path="/crypto" element={<StocksList profile={profile} asset="crypto" />} />}
           {has("crypto") && <Route path="/crypto/:id" element={<StockRoute profile={profile} asset="crypto" />} />}
+          {!isNative && has("terminal") && <Route path="/terminal" element={<Suspense fallback={<div className="grid h-full place-items-center"><Spinner /></div>}><Terminal /></Suspense>} />}
           <Route path="/portfolio" element={<Portfolio profile={profile} />} />
           <Route path="/reports" element={<Reports profile={profile} />} />
           <Route path="/reports/:id" element={<ReportRoute profile={profile} />} />

@@ -30,6 +30,7 @@
     "@supabase/supabase-js": "^2.119.0",
     "firebase": "^13.2.0",
     "html-to-image": "^1.11.13",
+    "lightweight-charts": "5.4.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.5"

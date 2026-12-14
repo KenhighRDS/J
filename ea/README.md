@@ -4,6 +4,7 @@
 - `source/USDJPY_JARVIS_v11.2_J.mq5` — USDJPY opening-range breakout. Single file, J built in. The two stop orders stay in MT5 and are **not** sent; when one side breaks, J gets one market signal at the fill.
 - `J_Signal.mqh` — the J code itself (source of truth). It is **copied into** each EA between the `J BRIDGE BEGIN/END` markers by `python3 ea/embed_bridge.py`; the EAs never include it, so nothing extra is installed in MetaTrader. Edit the .mqh, then run the script.
 - `J_Tracker.mq5` — read-only tracker EA for subscribers (works with the investor password).
+- `J_Terminal.mq5` — the link between one MT5 and the web terminal (`/terminal`): sends account, trades, prices and candles, places the orders sent from J, runs the trailing stop. Needs the master password login (it trades). Setup and safety: `docs/terminal.md`. Not yet compiled or run on a real MetaTrader: demo account first.
 - `research/` — the gold backtest replay and its findings.
 
 ## What J gets from an EA

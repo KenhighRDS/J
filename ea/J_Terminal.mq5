@@ -1,0 +1,801 @@
+//+------------------------------------------------------------------+
+//| J_Terminal.mq5                                                   |
+//| The link between this MT5 and the J web terminal.                |
+//|                                                                  |
+//| What it does, on a timer (it does not need ticks):               |
+//|   1. tells J the account, open trades, pending orders, prices    |
+//|      and candles J asked for;                                    |
+//|   2. runs the orders J hands it (each one once, never late) and  |
+//|      reports what the broker answered;                           |
+//|   3. trails the stop of open trades with the gold EA's ATR rule. |
+//|                                                                  |
+//| Setup: attach to ONE chart (any symbol), paste the connection    |
+//| code from J (Terminal > Link MT5) into "InpLink", allow          |
+//| WebRequest for the J address (Tools > Options > Expert Advisors) |
+//| and keep Algo Trading on. J never has the MT5 password.          |
+//|                                                                  |
+//| Safety: new trades from J are refused unless switched on in J;   |
+//| max lot, max open trades and the daily loss limit are checked    |
+//| here again; a stop is only ever tightened.                       |
+//+------------------------------------------------------------------+
+#property copyright "J"
+#property version   "1.00"
+#property description "J Terminal link: prices and trades between this MT5 and the J web terminal."
+
+#include <Trade/Trade.mqh>
+
+#define JT_VERSION "1.00"
+#define JT_CFG_FILE "J_Terminal_cfg.txt"
+
+input string InpLink           = "";       // Connection code from J (Terminal > Link MT5)
+input int    InpSlippagePoints = 30;       // Max slippage for market orders, in points
+input long   InpMagic          = 770077;   // Magic number of trades opened from J
+
+CTrade trade;
+
+// ---- link ----
+string g_url = "", g_anon = "", g_key = "";
+bool   g_ready = false;
+bool   g_linkOk = false;                   // the last sync was accepted
+string g_status = "starting";
+ulong  g_nextSync = 0;                     // GetTickCount64() of the next call
+ulong  g_lastOk = 0;
+int    g_fail = 0;
+
+// ---- settings from J (trailing ones are remembered across restarts) ----
+bool   g_watching = false;
+int    g_pollMs = 3000;
+bool   g_trading = false;                  // new trades from J allowed
+double g_maxLot = 0.0;
+int    g_maxPos = 0;
+double g_dailyLoss = 0.0;
+bool   g_trail = false;
+int    g_trailScope = 0;                   // 0: trades opened by hand or from J; 1: every trade
+int    g_atrPeriod = 14;
+string g_atrTfName = "H1";
+double g_atrMult = 2.0, g_startAtr = 1.0, g_stepAtr = 0.25;
+
+// ---- what J wants ----
+string g_watch[];                          // symbols to quote
+string g_watchSig = "";                    // the list specs were last sent for
+string g_focusSym[]; string g_focusTf[];   // open charts: their last bars go with every call
+string g_reqSym[];  string g_reqTf[];  int g_reqCount[];   // candle requests
+string g_reqKey[];  int g_reqTries[];      // attempts per request (history may still be downloading)
+ulong  g_nextMw = 0;
+
+// ---- outgoing queues ----
+string g_res[];                            // command results not yet delivered
+string g_ev[];                             // events not yet delivered
+string g_doneIds[];                        // commands already run (never run one twice)
+
+// ---- trailing ----
+string g_atrSym[]; int g_atrHandle[];
+ulong  g_trTicket[]; datetime g_trNext[]; datetime g_trSaid[];
+ulong  g_nextTrail = 0;
+
+//+------------------------------------------------------------------+
+//| small helpers                                                    |
+//+------------------------------------------------------------------+
+void JtPush(string &arr[], string v) { int n = ArraySize(arr); ArrayResize(arr, n + 1); arr[n] = v; }
+void JtPushI(int &arr[], int v)      { int n = ArraySize(arr); ArrayResize(arr, n + 1); arr[n] = v; }
+int  JtFind(string &arr[], string v) { for(int i = 0; i < ArraySize(arr); i++) if(arr[i] == v) return i; return -1; }
+void JtDropFirst(string &arr[], int n)
+  {
+   int size = ArraySize(arr);
+   if(n <= 0) return;
+   if(n >= size) { ArrayResize(arr, 0); return; }
+   for(int i = n; i < size; i++) arr[i - n] = arr[i];
+   ArrayResize(arr, size - n);
+  }
+
+string JtStr(string v)
+  {
+   string out = "";
+   int n = StringLen(v);
+   for(int i = 0; i < n; i++)
+     {
+      ushort ch = StringGetCharacter(v, i);
+      if(ch == '"' || ch == '\\') { out += "\\"; out += ShortToString(ch); }
+      else if(ch < 32) out += " ";
+      else out += ShortToString(ch);
+     }
+   return "\"" + out + "\"";
+  }
+string JtNum(double v, int digits) { return DoubleToString(v, digits); }
+string JtBool(bool v) { return v ? "true" : "false"; }
+
+void JtEvent(string kind, string text)
+  {
+   Print("J Terminal: ", text);
+   if(ArraySize(g_ev) >= 50) return;
+   JtPush(g_ev, "{\"k\":" + JtStr(kind) + ",\"t\":" + JtStr(text) + "}");
+  }
+
+ENUM_TIMEFRAMES TfOf(string name)
+  {
+   if(name == "M1")  return PERIOD_M1;
+   if(name == "M5")  return PERIOD_M5;
+   if(name == "M15") return PERIOD_M15;
+   if(name == "M30") return PERIOD_M30;
+   if(name == "H1")  return PERIOD_H1;
+   if(name == "H4")  return PERIOD_H4;
+   if(name == "D1")  return PERIOD_D1;
+   if(name == "W1")  return PERIOD_W1;
+   return PERIOD_CURRENT;
+  }
+
+string OrderTypeName(ENUM_ORDER_TYPE t)
+  {
+   switch(t)
+     {
+      case ORDER_TYPE_BUY_LIMIT:       return "buy_limit";
+      case ORDER_TYPE_SELL_LIMIT:      return "sell_limit";
+      case ORDER_TYPE_BUY_STOP:        return "buy_stop";
+      case ORDER_TYPE_SELL_STOP:       return "sell_stop";
+      case ORDER_TYPE_BUY_STOP_LIMIT:  return "buy_stop_limit";
+      case ORDER_TYPE_SELL_STOP_LIMIT: return "sell_stop_limit";
+      case ORDER_TYPE_BUY:             return "buy";
+      case ORDER_TYPE_SELL:            return "sell";
+     }
+   return "other";
+  }
+
+bool Hedging() { return (ENUM_ACCOUNT_MARGIN_MODE)AccountInfoInteger(ACCOUNT_MARGIN_MODE) == ACCOUNT_MARGIN_MODE_RETAIL_HEDGING; }
+bool TradeAllowed()
+  {
+   return TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) != 0 && MQLInfoInteger(MQL_TRADE_ALLOWED) != 0
+          && AccountInfoInteger(ACCOUNT_TRADE_ALLOWED) != 0 && AccountInfoInteger(ACCOUNT_TRADE_EXPERT) != 0;
+  }
+
+double RoundToTick(string sym, double price)
+  {
+   double tick = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_SIZE);
+   int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+   if(tick > 0) price = MathRound(price / tick) * tick;
+   return NormalizeDouble(price, digits);
+  }
+
+//+------------------------------------------------------------------+
+//| settings: applied from J, remembered for the next start          |
+//+------------------------------------------------------------------+
+void ReleaseAtr()
+  {
+   for(int i = 0; i < ArraySize(g_atrHandle); i++) if(g_atrHandle[i] != INVALID_HANDLE) IndicatorRelease(g_atrHandle[i]);
+   ArrayResize(g_atrSym, 0); ArrayResize(g_atrHandle, 0);
+  }
+
+// cfg|watching|poll_ms|trading|max_lot|max_positions|daily_loss|trail|scope|atr_period|atr_tf|atr_mult|start_atr|step_atr
+bool ApplyCfg(string &f[], bool fromFile)
+  {
+   if(ArraySize(f) < 14) return false;
+   int    period = (int)StringToInteger(f[9]);
+   string tf     = f[10];
+   double mult   = StringToDouble(f[11]);
+   if(period < 2 || mult <= 0 || TfOf(tf) == PERIOD_CURRENT) return false;
+   if(period != g_atrPeriod || tf != g_atrTfName) ReleaseAtr();
+   g_atrPeriod = period; g_atrTfName = tf; g_atrMult = mult;
+   g_startAtr = MathMax(0.0, StringToDouble(f[12]));
+   g_stepAtr  = MathMax(0.0, StringToDouble(f[13]));
+   g_trail = (StringToInteger(f[7]) != 0);
+   g_trailScope = (int)StringToInteger(f[8]);
+   g_maxLot = StringToDouble(f[4]);
+   g_maxPos = (int)StringToInteger(f[5]);
+   g_dailyLoss = StringToDouble(f[6]);
+   if(fromFile) { g_trading = false; g_watching = false; g_pollMs = 3000; }   // J must confirm trading again after a restart
+   else
+     {
+      g_watching = (StringToInteger(f[1]) != 0);
+      g_pollMs = (int)MathMax(250, MathMin(30000, StringToInteger(f[2])));
+      g_trading = (StringToInteger(f[3]) != 0);
+     }
+   return true;
+  }
+
+void SaveCfg(string line)
+  {
+   int h = FileOpen(JT_CFG_FILE, FILE_WRITE | FILE_TXT | FILE_ANSI);
+   if(h == INVALID_HANDLE) return;
+   FileWriteString(h, line);
+   FileClose(h);
+  }
+
+void LoadCfg()
+  {
+   if(!FileIsExist(JT_CFG_FILE)) return;
+   int h = FileOpen(JT_CFG_FILE, FILE_READ | FILE_TXT | FILE_ANSI);
+   if(h == INVALID_HANDLE) return;
+   string line = FileReadString(h);
+   FileClose(h);
+   string f[];
+   if(StringSplit(line, '|', f) >= 14 && f[0] == "cfg" && ApplyCfg(f, true))
+      Print("J Terminal: trailing settings restored from the last session (trailing ", g_trail ? "ON" : "OFF", "). New trades from J stay off until J answers.");
+  }
+
+//+------------------------------------------------------------------+
+//| trailing stop: the gold EA's rule (XAU_RetraceEA v3.2)           |
+//|   starts once profit >= ATR x start, trails at ATR x mult,       |
+//|   moves only by a full step, only ever tightens.                 |
+//+------------------------------------------------------------------+
+double AtrOf(string sym)
+  {
+   int i = JtFind(g_atrSym, sym);
+   if(i < 0)
+     {
+      SymbolSelect(sym, true);
+      int h = iATR(sym, TfOf(g_atrTfName), g_atrPeriod);
+      JtPush(g_atrSym, sym); JtPushI(g_atrHandle, h);
+      i = ArraySize(g_atrSym) - 1;
+     }
+   if(g_atrHandle[i] == INVALID_HANDLE) return 0.0;
+   double buf[1];
+   if(CopyBuffer(g_atrHandle[i], 0, 1, 1, buf) != 1) return 0.0;   // the last CLOSED bar, as the gold EA
+   return buf[0];
+  }
+
+int TrailSlot(ulong ticket)
+  {
+   for(int i = 0; i < ArraySize(g_trTicket); i++) if(g_trTicket[i] == ticket) return i;
+   int n = ArraySize(g_trTicket);
+   ArrayResize(g_trTicket, n + 1); ArrayResize(g_trNext, n + 1); ArrayResize(g_trSaid, n + 1);
+   g_trTicket[n] = ticket; g_trNext[n] = 0; g_trSaid[n] = 0;
+   return n;
+  }
+
+void Trail()
+  {
+   if(!g_trail || !TradeAllowed()) return;
+   datetime now = TimeCurrent();
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0 || !PositionSelectByTicket(ticket)) continue;
+      long magic = PositionGetInteger(POSITION_MAGIC);
+      if(g_trailScope == 0 && magic != 0 && magic != InpMagic) continue;   // another EA's trade: that EA manages it
+      string sym = PositionGetString(POSITION_SYMBOL);
+      int slot = TrailSlot(ticket);
+      if(now < g_trNext[slot]) continue;
+      double atr = AtrOf(sym);
+      if(atr <= 0) continue;
+
+      double tick      = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_SIZE);
+      double point     = SymbolInfoDouble(sym, SYMBOL_POINT);
+      int    digits    = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+      double minDist   = (double)SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL) * point;
+      double trailDist = MathMax(atr * g_atrMult, minDist + tick);
+      double startDist = atr * g_startAtr;
+      double step      = MathMax(atr * g_stepAtr, tick);
+      double price     = PositionGetDouble(POSITION_PRICE_CURRENT);
+      double openPrice = PositionGetDouble(POSITION_PRICE_OPEN);
+      double currentSl = PositionGetDouble(POSITION_SL);
+      double tp        = PositionGetDouble(POSITION_TP);
+      bool   isBuy     = ((ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      double newSl     = 0;
+
+      if(isBuy)
+        {
+         if(price - openPrice < startDist) continue;                 // not enough profit yet
+         newSl = RoundToTick(sym, price - trailDist);
+         if(currentSl > 0 && newSl < currentSl + step) continue;     // only tighten, and only by a full step
+        }
+      else
+        {
+         if(openPrice - price < startDist) continue;
+         newSl = RoundToTick(sym, price + trailDist);
+         if(currentSl > 0 && newSl > currentSl - step) continue;
+        }
+
+      if(trade.PositionModify(ticket, newSl, tp) && trade.ResultRetcode() == TRADE_RETCODE_DONE)
+        {
+         if(now - g_trSaid[slot] >= 60)
+           {
+            g_trSaid[slot] = now;
+            JtEvent("trail", "Stop trailed: " + (isBuy ? "BUY " : "SELL ") + sym + " #" + IntegerToString((long)ticket) + " to " + JtNum(newSl, digits));
+           }
+        }
+      else
+        {
+         g_trNext[slot] = now + 30;                                  // do not hammer the broker with refused changes
+         JtEvent("trail", "Trailing refused on " + sym + " #" + IntegerToString((long)ticket) + ": " + trade.ResultRetcodeDescription() + ". Next try in 30 s.");
+        }
+     }
+  }
+
+//+------------------------------------------------------------------+
+//| limits                                                           |
+//+------------------------------------------------------------------+
+int OpenCount() { return PositionsTotal() + OrdersTotal(); }
+
+// today's result (closed + open), in account currency
+double TodayResult()
+  {
+   datetime now = TimeTradeServer();
+   datetime dayStart = (datetime)(now - (now % 86400));
+   double sum = 0.0;
+   if(HistorySelect(dayStart, now + 3600))
+     {
+      int n = HistoryDealsTotal();
+      for(int i = 0; i < n; i++)
+        {
+         ulong d = HistoryDealGetTicket(i);
+         if(d == 0) continue;
+         ENUM_DEAL_TYPE dt = (ENUM_DEAL_TYPE)HistoryDealGetInteger(d, DEAL_TYPE);
+         if(dt != DEAL_TYPE_BUY && dt != DEAL_TYPE_SELL) continue;   // deposits and the like are not results
+         sum += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP) + HistoryDealGetDouble(d, DEAL_COMMISSION);
+        }
+     }
+   return sum + (AccountInfoDouble(ACCOUNT_EQUITY) - AccountInfoDouble(ACCOUNT_BALANCE));
+  }
+
+//+------------------------------------------------------------------+
+//| commands                                                         |
+//+------------------------------------------------------------------+
+void JtResult(string id, bool ok, long rc, string msg, ulong ticket, double price, double vol)
+  {
+   JtPush(g_res, "{\"id\":" + JtStr(id) + ",\"ok\":" + JtBool(ok) + ",\"rc\":" + IntegerToString(rc) + ",\"msg\":" + JtStr(msg)
+        + ",\"ticket\":" + IntegerToString((long)ticket) + ",\"price\":" + JtNum(price, 8) + ",\"vol\":" + JtNum(vol, 4) + "}");
+   Print("J Terminal: command ", StringSubstr(id, 0, 8), ok ? " done: " : " refused: ", msg);
+  }
+
+bool TradeDone()
+  {
+   uint rc = trade.ResultRetcode();
+   return rc == TRADE_RETCODE_DONE || rc == TRADE_RETCODE_PLACED || rc == TRADE_RETCODE_DONE_PARTIAL;
+  }
+
+// the fill price of the last request: some brokers answer a market order with price 0 and put it on the deal
+double FillPrice()
+  {
+   double p = trade.ResultPrice();
+   if(p > 0) return p;
+   ulong deal = trade.ResultDeal();
+   if(deal > 0 && HistoryDealSelect(deal)) return HistoryDealGetDouble(deal, DEAL_PRICE);
+   return 0.0;
+  }
+
+void ReportTrade(string id, ulong ticket)
+  {
+   bool ok = TradeDone();
+   string msg = trade.ResultRetcodeDescription();
+   string more = trade.ResultComment();
+   if(!ok && more != "" && more != msg) msg = msg + " (" + more + ")";
+   JtResult(id, ok, (long)trade.ResultRetcode(), msg, ticket > 0 ? ticket : trade.ResultOrder(), FillPrice(), trade.ResultVolume());
+  }
+
+// c|id|kind|symbol|side|type|volume|price|sl|tp|ticket|ttl_ms
+void RunCommand(string &f[], ulong elapsedMs)
+  {
+   if(ArraySize(f) < 12) return;
+   string id = f[1], kind = f[2], sym = f[3], side = f[4], type = f[5];
+   double vol = StringToDouble(f[6]), price = StringToDouble(f[7]), sl = StringToDouble(f[8]), tp = StringToDouble(f[9]);
+   ulong  ticket = (ulong)StringToInteger(f[10]);
+   long   ttl = StringToInteger(f[11]);
+
+   if(JtFind(g_doneIds, id) >= 0) return;                              // never twice
+   JtPush(g_doneIds, id);
+   if(ArraySize(g_doneIds) > 400) JtDropFirst(g_doneIds, 100);
+
+   if((long)elapsedMs > ttl) { JtResult(id, false, 0, "Arrived too late. Nothing was sent to the broker.", 0, 0, 0); return; }
+   if(!TradeAllowed())       { JtResult(id, false, 0, "MT5 does not allow this EA to trade. Turn on Algo Trading.", 0, 0, 0); return; }
+
+   bool entry = (kind == "market" || kind == "pending");
+   if(entry)
+     {
+      if(!g_trading)                     { JtResult(id, false, 0, "Trading from J is switched off.", 0, 0, 0); return; }
+      if(side != "buy" && side != "sell") { JtResult(id, false, 0, "Unknown side.", 0, 0, 0); return; }
+      if(!SymbolSelect(sym, true))       { JtResult(id, false, 0, "MT5 does not have " + sym + ".", 0, 0, 0); return; }
+      if(vol <= 0 || vol > g_maxLot + 0.0000001) { JtResult(id, false, 0, "Above the lot limit set in J.", 0, 0, 0); return; }
+      if(OpenCount() >= g_maxPos)        { JtResult(id, false, 0, "At the limit of open trades set in J.", 0, 0, 0); return; }
+      if(g_dailyLoss > 0 && TodayResult() <= -g_dailyLoss) { JtResult(id, false, 0, "Daily loss limit reached. No new trades today.", 0, 0, 0); return; }
+      int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+      sl = sl > 0 ? NormalizeDouble(sl, digits) : 0.0;
+      tp = tp > 0 ? NormalizeDouble(tp, digits) : 0.0;
+      string comment = "J:" + StringSubstr(id, 0, 8);
+      trade.SetTypeFillingBySymbol(sym);
+      if(kind == "market")
+        {
+         if(side == "buy") trade.Buy(vol, sym, 0.0, sl, tp, comment);
+         else              trade.Sell(vol, sym, 0.0, sl, tp, comment);
+        }
+      else
+        {
+         price = NormalizeDouble(price, digits);
+         if(price <= 0) { JtResult(id, false, 0, "No price.", 0, 0, 0); return; }
+         if(type == "limit")
+           {
+            if(side == "buy") trade.BuyLimit(vol, price, sym, sl, tp, ORDER_TIME_GTC, 0, comment);
+            else              trade.SellLimit(vol, price, sym, sl, tp, ORDER_TIME_GTC, 0, comment);
+           }
+         else if(type == "stop")
+           {
+            if(side == "buy") trade.BuyStop(vol, price, sym, sl, tp, ORDER_TIME_GTC, 0, comment);
+            else              trade.SellStop(vol, price, sym, sl, tp, ORDER_TIME_GTC, 0, comment);
+           }
+         else { JtResult(id, false, 0, "Unknown order type.", 0, 0, 0); return; }
+        }
+      ReportTrade(id, 0);
+      return;
+     }
+
+   if(kind == "modify")
+     {
+      if(PositionSelectByTicket(ticket))
+        {
+         string psym = PositionGetString(POSITION_SYMBOL);
+         int digits = (int)SymbolInfoInteger(psym, SYMBOL_DIGITS);
+         trade.PositionModify(ticket, sl > 0 ? NormalizeDouble(sl, digits) : 0.0, tp > 0 ? NormalizeDouble(tp, digits) : 0.0);
+         ReportTrade(id, ticket);
+         return;
+        }
+      if(OrderSelect(ticket))
+        {
+         string osym = OrderGetString(ORDER_SYMBOL);
+         int digits = (int)SymbolInfoInteger(osym, SYMBOL_DIGITS);
+         double p = price > 0 ? NormalizeDouble(price, digits) : OrderGetDouble(ORDER_PRICE_OPEN);
+         ENUM_ORDER_TYPE_TIME tt = (ENUM_ORDER_TYPE_TIME)OrderGetInteger(ORDER_TYPE_TIME);
+         datetime exp = (datetime)OrderGetInteger(ORDER_TIME_EXPIRATION);
+         trade.OrderModify(ticket, p, sl > 0 ? NormalizeDouble(sl, digits) : 0.0, tp > 0 ? NormalizeDouble(tp, digits) : 0.0, tt, exp);
+         ReportTrade(id, ticket);
+         return;
+        }
+      JtResult(id, false, 0, "That trade is no longer open.", ticket, 0, 0);
+      return;
+     }
+
+   if(kind == "close")
+     {
+      if(!PositionSelectByTicket(ticket)) { JtResult(id, false, 0, "That trade is no longer open.", ticket, 0, 0); return; }
+      string psym = PositionGetString(POSITION_SYMBOL);
+      double pvol = PositionGetDouble(POSITION_VOLUME);
+      bool   isBuy = ((ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      trade.SetTypeFillingBySymbol(psym);
+      if(vol <= 0 || vol >= pvol - 0.0000001) trade.PositionClose(ticket, (ulong)InpSlippagePoints);
+      else if(Hedging())                      trade.PositionClosePartial(ticket, vol, (ulong)InpSlippagePoints);
+      else if(isBuy)                          trade.Sell(vol, psym, 0.0, 0.0, 0.0, "J:close");   // netting account: the opposite deal reduces the position
+      else                                    trade.Buy(vol, psym, 0.0, 0.0, 0.0, "J:close");
+      ReportTrade(id, ticket);
+      return;
+     }
+
+   if(kind == "cancel")
+     {
+      if(!OrderSelect(ticket)) { JtResult(id, false, 0, "That order is no longer waiting.", ticket, 0, 0); return; }
+      trade.OrderDelete(ticket);
+      ReportTrade(id, ticket);
+      return;
+     }
+
+   JtResult(id, false, 0, "Unknown command.", 0, 0, 0);
+  }
+
+//+------------------------------------------------------------------+
+//| what MT5 reports                                                 |
+//+------------------------------------------------------------------+
+string AccountJson()
+  {
+   return "{\"login\":" + JtStr(IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))) + ",\"server\":" + JtStr(AccountInfoString(ACCOUNT_SERVER))
+          + ",\"company\":" + JtStr(AccountInfoString(ACCOUNT_COMPANY)) + ",\"cur\":" + JtStr(AccountInfoString(ACCOUNT_CURRENCY))
+          + ",\"bal\":" + JtNum(AccountInfoDouble(ACCOUNT_BALANCE), 2) + ",\"eq\":" + JtNum(AccountInfoDouble(ACCOUNT_EQUITY), 2)
+          + ",\"margin\":" + JtNum(AccountInfoDouble(ACCOUNT_MARGIN), 2) + ",\"free\":" + JtNum(AccountInfoDouble(ACCOUNT_MARGIN_FREE), 2)
+          + ",\"lev\":" + IntegerToString(AccountInfoInteger(ACCOUNT_LEVERAGE)) + ",\"trade\":" + JtBool(TradeAllowed()) + ",\"hedge\":" + JtBool(Hedging()) + "}";
+  }
+
+string PositionsJson()
+  {
+   string out = "[";
+   int n = PositionsTotal(), k = 0;
+   for(int i = 0; i < n; i++)
+     {
+      ulong t = PositionGetTicket(i);
+      if(t == 0 || !PositionSelectByTicket(t)) continue;
+      string sym = PositionGetString(POSITION_SYMBOL);
+      int d = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+      bool isBuy = ((ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      if(k++ > 0) out += ",";
+      out += "{\"t\":" + IntegerToString((long)t) + ",\"s\":" + JtStr(sym) + ",\"d\":" + (isBuy ? "\"buy\"" : "\"sell\"")
+             + ",\"v\":" + JtNum(PositionGetDouble(POSITION_VOLUME), 4) + ",\"o\":" + JtNum(PositionGetDouble(POSITION_PRICE_OPEN), d)
+             + ",\"sl\":" + JtNum(PositionGetDouble(POSITION_SL), d) + ",\"tp\":" + JtNum(PositionGetDouble(POSITION_TP), d)
+             + ",\"p\":" + JtNum(PositionGetDouble(POSITION_PRICE_CURRENT), d) + ",\"pl\":" + JtNum(PositionGetDouble(POSITION_PROFIT), 2)
+             + ",\"sw\":" + JtNum(PositionGetDouble(POSITION_SWAP), 2) + ",\"m\":" + IntegerToString(PositionGetInteger(POSITION_MAGIC))
+             + ",\"c\":" + JtStr(PositionGetString(POSITION_COMMENT)) + ",\"at\":" + IntegerToString(PositionGetInteger(POSITION_TIME)) + "}";
+     }
+   return out + "]";
+  }
+
+string OrdersJson()
+  {
+   string out = "[";
+   int n = OrdersTotal(), k = 0;
+   for(int i = 0; i < n; i++)
+     {
+      ulong t = OrderGetTicket(i);
+      if(t == 0) continue;
+      string sym = OrderGetString(ORDER_SYMBOL);
+      int d = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+      if(k++ > 0) out += ",";
+      out += "{\"t\":" + IntegerToString((long)t) + ",\"s\":" + JtStr(sym) + ",\"ty\":" + JtStr(OrderTypeName((ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE)))
+             + ",\"v\":" + JtNum(OrderGetDouble(ORDER_VOLUME_CURRENT), 4) + ",\"p\":" + JtNum(OrderGetDouble(ORDER_PRICE_OPEN), d)
+             + ",\"sl\":" + JtNum(OrderGetDouble(ORDER_SL), d) + ",\"tp\":" + JtNum(OrderGetDouble(ORDER_TP), d)
+             + ",\"m\":" + IntegerToString(OrderGetInteger(ORDER_MAGIC)) + ",\"c\":" + JtStr(OrderGetString(ORDER_COMMENT))
+             + ",\"at\":" + IntegerToString(OrderGetInteger(ORDER_TIME_SETUP)) + "}";
+     }
+   return out + "]";
+  }
+
+string QuotesJson()
+  {
+   string out = "[";
+   int k = 0;
+   for(int i = 0; i < ArraySize(g_watch); i++)
+     {
+      MqlTick tick;
+      if(!SymbolInfoTick(g_watch[i], tick) || tick.bid <= 0 || tick.ask <= 0) continue;
+      int d = (int)SymbolInfoInteger(g_watch[i], SYMBOL_DIGITS);
+      if(k++ > 0) out += ",";
+      out += "{\"s\":" + JtStr(g_watch[i]) + ",\"b\":" + JtNum(tick.bid, d) + ",\"a\":" + JtNum(tick.ask, d) + ",\"t\":" + IntegerToString((long)tick.time) + "}";
+     }
+   return out + "]";
+  }
+
+string SpecsJson()
+  {
+   string out = "[";
+   int k = 0;
+   for(int i = 0; i < ArraySize(g_watch); i++)
+     {
+      string s = g_watch[i];
+      if(!SymbolSelect(s, true)) continue;
+      if(k++ > 0) out += ",";
+      out += "{\"s\":" + JtStr(s) + ",\"dg\":" + IntegerToString(SymbolInfoInteger(s, SYMBOL_DIGITS)) + ",\"pt\":" + JtNum(SymbolInfoDouble(s, SYMBOL_POINT), 8)
+             + ",\"ts\":" + JtNum(SymbolInfoDouble(s, SYMBOL_TRADE_TICK_SIZE), 8) + ",\"tv\":" + JtNum(SymbolInfoDouble(s, SYMBOL_TRADE_TICK_VALUE), 8)
+             + ",\"cs\":" + JtNum(SymbolInfoDouble(s, SYMBOL_TRADE_CONTRACT_SIZE), 4) + ",\"vmin\":" + JtNum(SymbolInfoDouble(s, SYMBOL_VOLUME_MIN), 4)
+             + ",\"vmax\":" + JtNum(SymbolInfoDouble(s, SYMBOL_VOLUME_MAX), 4) + ",\"vstep\":" + JtNum(SymbolInfoDouble(s, SYMBOL_VOLUME_STEP), 4)
+             + ",\"sl\":" + IntegerToString(SymbolInfoInteger(s, SYMBOL_TRADE_STOPS_LEVEL)) + "}";
+     }
+   return out + "]";
+  }
+
+string MarketWatchJson()
+  {
+   string out = "[";
+   int n = SymbolsTotal(true);
+   for(int i = 0; i < n && i < 2000; i++) { if(i > 0) out += ","; out += JtStr(SymbolName(i, true)); }
+   return out + "]";
+  }
+
+// {"s":..,"tf":..,"full":bool,"r":[[t,o,h,l,c,v],...]}  ok=false: history is not there yet
+string BarsJson(string sym, string tf, int count, bool full, bool &ok)
+  {
+   ok = false;
+   ENUM_TIMEFRAMES p = TfOf(tf);
+   if(p == PERIOD_CURRENT || !SymbolSelect(sym, true)) return "";
+   MqlRates rates[];
+   ArraySetAsSeries(rates, false);
+   int got = CopyRates(sym, p, 0, count, rates);
+   if(got <= 0) return "";
+   ok = true;
+   int d = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+   string out = "{\"s\":" + JtStr(sym) + ",\"tf\":" + JtStr(tf) + ",\"full\":" + JtBool(full) + ",\"r\":[";
+   for(int i = 0; i < got; i++)
+     {
+      if(i > 0) out += ",";
+      out += "[" + IntegerToString((long)rates[i].time) + "," + JtNum(rates[i].open, d) + "," + JtNum(rates[i].high, d) + "," + JtNum(rates[i].low, d)
+             + "," + JtNum(rates[i].close, d) + "," + IntegerToString(rates[i].tick_volume) + "]";
+     }
+   return out + "]}";
+  }
+
+string AllBarsJson(bool &heavy)
+  {
+   heavy = false;
+   string out = "[";
+   int k = 0;
+   bool ok;
+   for(int i = 0; i < ArraySize(g_focusSym); i++)                    // open charts: the last three bars, every time
+     {
+      string b = BarsJson(g_focusSym[i], g_focusTf[i], 3, false, ok);
+      if(!ok) continue;
+      if(k++ > 0) out += ",";
+      out += b;
+     }
+   if(ArraySize(g_reqSym) > 0)                                       // one candle request per call keeps each call small
+     {
+      string key = g_reqSym[0] + "|" + g_reqTf[0];
+      int slot = JtFind(g_reqKey, key);
+      if(slot < 0) { JtPush(g_reqKey, key); JtPushI(g_reqTries, 0); slot = ArraySize(g_reqKey) - 1; }
+      string b = BarsJson(g_reqSym[0], g_reqTf[0], (int)MathMax(10, MathMin(3000, g_reqCount[0])), true, ok);
+      if(ok)
+        {
+         if(k++ > 0) out += ",";
+         out += b; heavy = true; g_reqTries[slot] = 0;
+        }
+      else if(++g_reqTries[slot] >= 20)                              // MT5 could not load it: answer empty so J stops asking
+        {
+         if(k++ > 0) out += ",";
+         out += "{\"s\":" + JtStr(g_reqSym[0]) + ",\"tf\":" + JtStr(g_reqTf[0]) + ",\"full\":true,\"r\":[]}";
+         g_reqTries[slot] = 0;
+         JtEvent("data", "MT5 has no history for " + g_reqSym[0] + " " + g_reqTf[0] + ".");
+        }
+     }
+   return out + "]";
+  }
+
+//+------------------------------------------------------------------+
+//| one call to J: report, then do what it answers                   |
+//+------------------------------------------------------------------+
+void Sync()
+  {
+   ulong started = GetTickCount64();
+   int nRes = ArraySize(g_res), nEv = ArraySize(g_ev);
+   bool heavy = false;
+
+   // refresh the specs when the list of symbols changed
+   string sig = "";
+   for(int i = 0; i < ArraySize(g_watch); i++) sig += g_watch[i] + ",";
+   bool sendSpecs = (sig != g_watchSig);
+   bool sendMw = (started >= g_nextMw);
+
+   string p = "{\"v\":" + JtStr(JT_VERSION) + ",\"acct\":" + AccountJson() + ",\"pos\":" + PositionsJson() + ",\"ord\":" + OrdersJson();
+   if(g_watching && ArraySize(g_watch) > 0) p += ",\"q\":" + QuotesJson();
+   if(sendSpecs && ArraySize(g_watch) > 0)  p += ",\"sym\":" + SpecsJson();
+   if(sendMw)                               p += ",\"mw\":" + MarketWatchJson();
+   if(ArraySize(g_focusSym) > 0 || ArraySize(g_reqSym) > 0) p += ",\"bars\":" + AllBarsJson(heavy);
+   if(nRes > 0) { p += ",\"res\":["; for(int i = 0; i < nRes; i++) { if(i > 0) p += ","; p += g_res[i]; } p += "]"; }
+   if(nEv > 0)  { p += ",\"ev\":[";  for(int i = 0; i < nEv; i++)  { if(i > 0) p += ","; p += g_ev[i]; }  p += "]"; }
+   p += "}";
+   string body = "{\"p_key\":" + JtStr(g_key) + ",\"p\":" + p + "}";
+
+   char data[]; char result[]; string resultHeaders;
+   int len = StringToCharArray(body, data, 0, WHOLE_ARRAY, CP_UTF8);
+   if(len > 0) ArrayResize(data, len - 1);                           // drop the terminating zero
+   string headers = "Content-Type: application/json\r\napikey: " + g_anon + "\r\nAuthorization: Bearer " + g_anon + "\r\n";
+   ResetLastError();
+   ulong t0 = GetTickCount64();
+   int code = WebRequest("POST", g_url, headers, heavy ? 20000 : 5000, data, result, resultHeaders);
+   int err = GetLastError();
+   ulong elapsed = GetTickCount64() - t0;
+
+   if(code != 200)
+     {
+      g_linkOk = false; g_fail++;
+      if(code == -1 && err == 4014)
+        {
+         g_status = "WebRequest is not allowed for the J address";
+         if(g_fail % 20 == 1) Print("J Terminal: add this address in Tools > Options > Expert Advisors > 'Allow WebRequest for listed URL': ", StringSubstr(g_url, 0, StringFind(g_url, "/rest/")));
+        }
+      else
+        {
+         g_status = "no connection to J (code " + IntegerToString(code) + ", error " + IntegerToString(err) + ")";
+         if(g_fail % 20 == 1) Print("J Terminal: ", g_status, " ", CharArrayToString(result, 0, 200, CP_UTF8));
+        }
+      g_nextSync = GetTickCount64() + (ulong)MathMin(15000, 1000 * g_fail);   // back off; trailing keeps running
+      return;
+     }
+
+   string text = CharArrayToString(result, 0, WHOLE_ARRAY, CP_UTF8);
+   int tl = StringLen(text);
+   if(tl >= 2 && StringGetCharacter(text, 0) == '"') text = StringSubstr(text, 1, tl - 2);   // PostgREST answers a JSON string
+   if(StringFind(text, "err|") == 0)
+     {
+      g_linkOk = false; g_trading = false;
+      g_status = (text == "err|key") ? "connection code not recognised: make a new one in J" : "terminal access is switched off for this account in J";
+      if(g_fail++ % 20 == 0) Print("J Terminal: ", g_status);
+      g_nextSync = GetTickCount64() + 30000;
+      return;
+     }
+   if(StringFind(text, "cfg|") != 0)
+     {
+      g_linkOk = false; g_fail++;
+      g_status = "unexpected answer from J";
+      g_nextSync = GetTickCount64() + 5000;
+      return;
+     }
+
+   // delivered: drop what was sent, keep what was added meanwhile (nothing can be, but stay exact)
+   JtDropFirst(g_res, nRes);
+   JtDropFirst(g_ev, nEv);
+   if(sendSpecs) g_watchSig = sig;
+   if(sendMw)    g_nextMw = GetTickCount64() + 300000;
+   g_linkOk = true; g_fail = 0; g_lastOk = GetTickCount64();
+   g_status = "linked";
+
+   string recs[];
+   int n = StringSplit(text, ';', recs);
+   ArrayResize(g_focusSym, 0); ArrayResize(g_focusTf, 0);
+   ArrayResize(g_reqSym, 0); ArrayResize(g_reqTf, 0); ArrayResize(g_reqCount, 0);
+   bool gotWatch = false;
+   string cmds[];
+   for(int i = 0; i < n; i++)
+     {
+      string f[];
+      int nf = StringSplit(recs[i], '|', f);
+      if(nf < 1) continue;
+      if(f[0] == "cfg")      { if(ApplyCfg(f, false)) SaveCfg(recs[i]); }
+      else if(f[0] == "w" && nf >= 2)
+        {
+         gotWatch = true;
+         string ws[];
+         int nw = StringSplit(f[1], ',', ws);
+         ArrayResize(g_watch, 0);
+         for(int j = 0; j < nw && j < 200; j++) if(ws[j] != "" && SymbolSelect(ws[j], true)) JtPush(g_watch, ws[j]);
+        }
+      else if(f[0] == "f" && nf >= 3) { JtPush(g_focusSym, f[1]); JtPush(g_focusTf, f[2]); }
+      else if(f[0] == "b" && nf >= 4) { JtPush(g_reqSym, f[1]); JtPush(g_reqTf, f[2]); JtPushI(g_reqCount, (int)StringToInteger(f[3])); }
+      else if(f[0] == "c")            JtPush(cmds, recs[i]);
+     }
+   if(!gotWatch) ArrayResize(g_watch, 0);
+
+   // commands last, with the settings of this very answer; the time the call took counts against each one
+   ulong waited = GetTickCount64() - t0;
+   for(int i = 0; i < ArraySize(cmds); i++)
+     {
+      string f[];
+      StringSplit(cmds[i], '|', f);
+      RunCommand(f, waited);
+     }
+
+   if(ArraySize(g_res) > 0)         g_nextSync = GetTickCount64();            // a result goes back at once
+   else if(ArraySize(g_reqSym) > 0) g_nextSync = GetTickCount64() + 200;      // candles are waiting: next one shortly
+   else                             g_nextSync = started + (ulong)g_pollMs;
+   if(elapsed > 2000 && g_watching) Print("J Terminal: slow call to J (", (string)elapsed, " ms)");
+  }
+
+void ShowStatus()
+  {
+   string age = g_lastOk == 0 ? "never" : IntegerToString((long)((GetTickCount64() - g_lastOk) / 1000)) + " s ago";
+   Comment("J Terminal ", JT_VERSION, "\n",
+           "Link: ", g_status, " (last answer ", age, ")\n",
+           "New trades from J: ", g_trading ? "ON" : "OFF", "   max ", DoubleToString(g_maxLot, 2), " lots, ", IntegerToString(g_maxPos), " open trades\n",
+           "Trailing stops: ", g_trail ? ("ON  ATR " + IntegerToString(g_atrPeriod) + " " + g_atrTfName + " x " + DoubleToString(g_atrMult, 2)
+           + ", starts after " + DoubleToString(g_startAtr, 2) + " ATR" + (g_trailScope == 1 ? ", every trade" : ", manual and J trades")) : "OFF", "\n",
+           "MT5 allows trading: ", TradeAllowed() ? "yes" : "NO (turn on Algo Trading)");
+  }
+
+//+------------------------------------------------------------------+
+//| events                                                           |
+//+------------------------------------------------------------------+
+int OnInit()
+  {
+   if(MQLInfoInteger(MQL_TESTER) || MQLInfoInteger(MQL_OPTIMIZATION)) { Print("J Terminal does nothing in the Strategy Tester."); return INIT_SUCCEEDED; }
+   string parts[];
+   string link = InpLink;
+   StringTrimLeft(link); StringTrimRight(link);
+   if(StringSplit(link, '|', parts) != 3 || StringFind(parts[0], "https://") != 0 || StringLen(parts[1]) < 20 || StringLen(parts[2]) < 20)
+     {
+      Alert("J Terminal: paste the connection code from J (Terminal > Link MT5) into the EA's input.");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+   g_url = parts[0] + "/rest/v1/rpc/terminal_sync"; g_anon = parts[1]; g_key = parts[2];
+   trade.SetExpertMagicNumber((ulong)InpMagic);
+   trade.SetDeviationInPoints((ulong)InpSlippagePoints);
+   trade.SetAsyncMode(false);
+   trade.LogLevel(LOG_LEVEL_ERRORS);
+   LoadCfg();
+   g_ready = true;
+   EventSetMillisecondTimer(250);
+   Print("J Terminal ", JT_VERSION, " started on account ", IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)), ". Allow WebRequest for: ", parts[0]);
+   return INIT_SUCCEEDED;
+  }
+
+void OnDeinit(const int reason)
+  {
+   EventKillTimer();
+   ReleaseAtr();
+   Comment("");
+  }
+
+void OnTimer()
+  {
+   if(!g_ready) return;
+   ulong now = GetTickCount64();
+   if(now >= g_nextTrail) { g_nextTrail = now + 1000; Trail(); ShowStatus(); }
+   if(now >= g_nextSync) Sync();
+  }
+
+// a fill, a close or a changed stop: tell J now rather than at the next beat
+void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest &request, const MqlTradeResult &result)
+  {
+   if(g_ready && g_linkOk && g_watching) g_nextSync = 0;
+  }
+
+void OnTick() { }
+//+------------------------------------------------------------------+

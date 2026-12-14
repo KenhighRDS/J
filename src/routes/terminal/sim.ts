@@ -1,0 +1,147 @@
+// Dev-only: a pretend MT5 that lives in the browser, so the terminal can be clicked through without a broker.
+// Every price here is drawn by a seeded random walk (plus one hand-drawn head and shoulders). None of it is market data.
+import type { Account, Settings, TerminalApi, TerminalEvent, TerminalState, Tf } from "../../lib/terminal/api";
+import type { Command, PendingOrder, Position, SymbolInfo } from "../../lib/terminal/math";
+import type { Bar } from "../../lib/terminal/types";
+
+const TF_SEC: Record<Tf, number> = { M1: 60, M5: 300, M15: 900, M30: 1800, H1: 3600, H4: 14400, D1: 86400, W1: 604800 };
+const SPECS: { s: string; digits: number; base: number; vol: number; tv: number }[] = [
+  { s: "XAUUSD", digits: 2, base: 2400, vol: 0.0016, tv: 1 }, { s: "USDJPY.s", digits: 3, base: 155.2, vol: 0.0009, tv: 0.65 },
+  { s: "EURUSD", digits: 5, base: 1.0832, vol: 0.0007, tv: 1 }, { s: "GBPUSD", digits: 5, base: 1.2715, vol: 0.0008, tv: 1 },
+  { s: "US30", digits: 1, base: 39250, vol: 0.0011, tv: 0.1 }, { s: "NAS100", digits: 1, base: 18120, vol: 0.0014, tv: 0.1 },
+];
+const rng = (seed: number) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+const hash = (s: string) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
+
+/** Straight legs between swing prices, with small candles: a drawn shape for the scanner to find. */
+function fromSwings(swings: number[], legBars: number, digits: number, t0: number, step: number, r: () => number): Bar[] {
+  const out: Bar[] = []; let prev = swings[0];
+  for (let k = 1; k < swings.length; k++) {
+    for (let i = 1; i <= legBars; i++) {
+      const c = swings[k - 1] + ((swings[k] - swings[k - 1]) * i) / legBars, wig = Math.abs(swings[k] - swings[k - 1]) * 0.04 * (0.5 + r());
+      out.push({ t: t0 + out.length * step, o: +prev.toFixed(digits), h: +(Math.max(prev, c) + wig).toFixed(digits), l: +(Math.min(prev, c) - wig).toFixed(digits), c: +c.toFixed(digits), v: 100 + Math.floor(r() * 400) });
+      prev = c;
+    }
+  }
+  return out;
+}
+
+function series(sym: string, tf: Tf, n: number, now: number): Bar[] {
+  const spec = SPECS.find((x) => x.s === sym)!, step = TF_SEC[tf], r = rng(hash(`${sym}|${tf}`)), t0 = Math.floor(now / step) * step - (n - 1) * step;
+  if (sym === "GBPUSD" && tf === "H1") {   // the drawn one: a run up, left shoulder, head, right shoulder, still above its neckline
+    const b = spec.base, u = b * 0.004;
+    const sw = [b - 6 * u, b - 2 * u, b - 3.2 * u, b + 0.2 * u, b - 1.4 * u, b + 2.2 * u, b - 1.3 * u, b + 0.3 * u, b - 0.6 * u];
+    const drawn = fromSwings(sw, 9, spec.digits, 0, step, r);
+    const lead = n - drawn.length, flat: Bar[] = []; let p = sw[0];
+    for (let i = 0; i < lead; i++) { const c = p + (r() - 0.5) * u * 0.25 - (i < lead - 1 ? 0 : 0); flat.push({ t: 0, o: +p.toFixed(5), h: +(Math.max(p, c) + u * 0.05).toFixed(5), l: +(Math.min(p, c) - u * 0.05).toFixed(5), c: +c.toFixed(5), v: 120 }); p = c + (sw[0] - c) * 0.2; }
+    return [...flat, ...drawn].map((x, i) => ({ ...x, t: t0 + i * step }));
+  }
+  const out: Bar[] = []; let p = spec.base * (0.97 + r() * 0.06);
+  const scale = spec.vol * Math.sqrt(step / 3600);
+  for (let i = 0; i < n; i++) {
+    const o = p, c = o * (1 + (r() - 0.5) * 2 * scale + Math.sin(i / 37) * scale * 0.15), hi = Math.max(o, c) * (1 + r() * scale * 0.6), lo = Math.min(o, c) * (1 - r() * scale * 0.6);
+    out.push({ t: t0 + i * step, o: +o.toFixed(spec.digits), h: +hi.toFixed(spec.digits), l: +lo.toFixed(spec.digits), c: +c.toFixed(spec.digits), v: 80 + Math.floor(r() * 600) });
+    p = c;
+  }
+  return out;
+}
+
+export type SimMode = "live" | "fresh" | "viewer" | "offline" | "empty";
+
+export function makeSim(mode: SimMode = "live"): TerminalApi {
+  const now0 = Math.floor(Date.now() / 1000), live = rng(now0);
+  const cache = new Map<string, Bar[]>();
+  const barsOf = (s: string, tf: Tf) => { const k = `${s}|${tf}`; let b = cache.get(k); if (!b) { b = series(s, tf, 600, now0); cache.set(k, b); } return b; };
+  const price = new Map<string, number>(SPECS.map((x) => [x.s, barsOf(x.s, "H1")[599].c]));
+  let linked = mode !== "fresh", watch = mode === "empty" ? [] : SPECS.map((x) => x.s), seq = 5550, evId = 1;
+  const settings: Settings = { trading_enabled: mode !== "empty", max_lot: 1, max_positions: 8, daily_loss_limit: 500, trail_enabled: true, trail_scope: "manual", trail_atr_period: 14, trail_atr_tf: "H1", trail_atr_mult: 2, trail_start_atr: 1, trail_step_atr: 0.25 };
+  const account: Account = { login: "50012345", server: "Demo-Server", company: "Simulated broker", currency: "USD", balance: 10000, equity: 10000, margin: 0, margin_free: 10000, leverage: 100, trade_allowed: true, hedging: true, ea_version: "1.00", house: true };
+  const xau = price.get("XAUUSD")!, jpy = price.get("USDJPY.s")!;
+  const positions: Position[] = mode === "empty" ? [] : [
+    { ticket: 5541, symbol: "XAUUSD", side: "buy", volume: 0.2, price_open: +(xau - 6.4).toFixed(2), sl: +(xau - 15).toFixed(2), tp: +(xau + 22).toFixed(2), price_current: xau, profit: 0, swap: -0.8, magic: 0, comment: "", opened_at: now0 - 5400 },
+    { ticket: 5538, symbol: "USDJPY.s", side: "sell", volume: 0.5, price_open: +(jpy + 0.21).toFixed(3), sl: +(jpy + 0.62).toFixed(3), tp: null, price_current: jpy, profit: 0, swap: 0, magic: 20251, comment: "JARVIS", opened_at: now0 - 9000 },
+  ];
+  const orders: PendingOrder[] = mode === "empty" ? [] : [{ ticket: 5547, symbol: "XAUUSD", type: "buy_limit", volume: 0.1, price: +(xau - 11).toFixed(2), sl: +(xau - 19).toFixed(2), tp: +(xau + 9).toFixed(2), magic: 770077, comment: "J:1c0ffee1", placed_at: now0 - 1200 }];
+  const commands: Command[] = []; const events: TerminalEvent[] = mode === "empty" ? [] : [{ id: evId++, at: new Date(Date.now() - 240000).toISOString(), kind: "trail", body: `Stop trailed: BUY XAUUSD #5541 to ${(xau - 15).toFixed(2)}` }];
+  const specOf = (s: string) => SPECS.find((x) => x.s === s)!;
+  const info = (s: string): SymbolInfo => { const sp = specOf(s), p = price.get(s)!, pt = 1 / 10 ** sp.digits, spread = pt * (s === "XAUUSD" ? 30 : 12);
+    return { s, digits: sp.digits, point: pt, tick_size: pt, tick_value: sp.tv, contract: 100, vol_min: 0.01, vol_max: 100, vol_step: 0.01, stops: 0, bid: +p.toFixed(sp.digits), ask: +(p + spread).toFixed(sp.digits), qt: Math.floor(Date.now() / 1000), live: mode !== "offline" }; };
+  const pl = (p: Position) => { const i = info(p.symbol), cur = p.side === "buy" ? i.bid! : i.ask!; p.price_current = cur; p.profit = +(((p.side === "buy" ? cur - p.price_open : p.price_open - cur) / i.tick_size!) * i.tick_value! * p.volume).toFixed(2); };
+
+  const tickAll = () => {
+    if (mode === "offline") return;
+    for (const sp of SPECS) {
+      const p = price.get(sp.s)! * (1 + (live() - 0.5) * sp.vol * 0.12); price.set(sp.s, p);
+      for (const tf of Object.keys(TF_SEC) as Tf[]) { const b = cache.get(`${sp.s}|${tf}`); if (b) { const l = b[b.length - 1]; l.c = +p.toFixed(sp.digits); l.h = Math.max(l.h, l.c); l.l = Math.min(l.l, l.c); } }
+    }
+    positions.forEach(pl);
+    account.equity = +(account.balance! + positions.reduce((a, p) => a + (p.profit ?? 0) + (p.swap ?? 0), 0)).toFixed(2);
+  };
+  // the pretend EA: takes a command about 0.3 s after it was sent, answers about 0.5 s later
+  const work = () => {
+    const t = Date.now();
+    for (const c of commands) {
+      const age = t - Date.parse(c.created_at);
+      if (c.status === "queued" && mode === "offline") { if (age > 8000) { c.status = "expired"; c.done_at = new Date().toISOString(); c.message = "MT5 did not pick it up in time. Nothing was sent to the broker."; } continue; }
+      if (c.status === "queued" && age > 300) { c.status = "sent"; c.sent_at = new Date().toISOString(); }
+      if (c.status !== "sent" || age < 800) continue;
+      c.done_at = new Date().toISOString(); c.status = "done"; c.retcode = 10009; c.message = "Request completed";
+      const i = c.symbol ? info(c.symbol) : undefined;
+      if (c.kind === "market" && i) {
+        const fill = c.side === "buy" ? i.ask! : i.bid!;
+        if (c.sl != null && Math.abs(fill - c.sl) < i.tick_size! * 20) { c.status = "rejected"; c.retcode = 10016; c.message = "Invalid stops"; continue; }
+        c.ticket = ++seq; c.fill_price = fill; c.fill_volume = c.volume;
+        positions.unshift({ ticket: c.ticket, symbol: c.symbol!, side: c.side!, volume: c.volume!, price_open: fill, sl: c.sl, tp: c.tp, price_current: fill, profit: 0, swap: 0, magic: 770077, comment: `J:${c.id.slice(0, 8)}`, opened_at: Math.floor(t / 1000) });
+      } else if (c.kind === "pending") {
+        c.ticket = ++seq;
+        orders.unshift({ ticket: c.ticket, symbol: c.symbol!, type: `${c.side}_${c.order_type}`, volume: c.volume!, price: c.price!, sl: c.sl, tp: c.tp, magic: 770077, comment: `J:${c.id.slice(0, 8)}`, placed_at: Math.floor(t / 1000) });
+      } else if (c.kind === "modify") {
+        const p = positions.find((x) => x.ticket === c.ticket), o = orders.find((x) => x.ticket === c.ticket);
+        const side = p ? p.side : o?.type.startsWith("buy") ? "buy" : "sell", ref = p ? (side === "buy" ? i?.bid : i?.ask) : c.price ?? o?.price;
+        const wrong = ref != null && ((c.sl != null && (side === "buy" ? c.sl >= ref : c.sl <= ref)) || (c.tp != null && (side === "buy" ? c.tp <= ref : c.tp >= ref)));
+        if ((p || o) && wrong) { c.status = "rejected"; c.retcode = 10016; c.message = "Invalid stops"; }   // what MT5 answers
+        else if (p) { p.sl = c.sl; p.tp = c.tp; } else if (o) { o.sl = c.sl; o.tp = c.tp; if (c.price != null) o.price = c.price; } else { c.status = "rejected"; c.message = "That trade is no longer open."; }
+      } else if (c.kind === "close") {
+        const k = positions.findIndex((x) => x.ticket === c.ticket);
+        if (k < 0) { c.status = "rejected"; c.message = "That trade is no longer open."; continue; }
+        const p = positions[k], vol = c.volume ?? p.volume; pl(p);
+        c.fill_price = p.price_current; c.fill_volume = vol; account.balance = +(account.balance! + (p.profit ?? 0) * (vol / p.volume)).toFixed(2);
+        if (vol >= p.volume - 1e-9) positions.splice(k, 1); else p.volume = +(p.volume - vol).toFixed(2);
+      } else if (c.kind === "cancel") {
+        const k = orders.findIndex((x) => x.ticket === c.ticket); if (k >= 0) orders.splice(k, 1);
+      }
+    }
+  };
+  const add = (c: Partial<Command> & Pick<Command, "kind">): string => {
+    if (mode === "offline") throw new Error("MT5 is offline. Nothing was sent.");
+    const id = crypto.randomUUID(), t = new Date();
+    commands.unshift({ id, symbol: null, side: null, order_type: null, volume: null, price: null, sl: null, tp: null, ticket: null, status: "queued", created_at: t.toISOString(), expires_at: new Date(+t + 8000).toISOString(), sent_at: null, done_at: null, retcode: null, message: null, fill_price: null, fill_volume: null, ...c });
+    return id;
+  };
+  const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  return {
+    state: async (symbol, tf) => {
+      await pause(40); tickAll(); work();
+      if (!linked) return { linked: false, own: false };
+      const own = mode !== "viewer";
+      const base: TerminalState = { linked: true, own, online: mode !== "offline", last_sync: new Date().toISOString(), watch, symbols: SPECS.filter((x) => watch.includes(x.s) || x.s === symbol || positions.some((p) => p.symbol === x.s)).map((x) => info(x.s)),
+        tail: symbol && tf && specOf(symbol) ? barsOf(symbol, tf).slice(-3).map((b) => [b.t, b.o, b.h, b.l, b.c, b.v]) : [] };
+      return own ? { ...base, account: { ...account }, settings: { ...settings }, positions: positions.map((p) => ({ ...p })), orders: orders.map((o) => ({ ...o })), commands: commands.slice(0, 30).map((c) => ({ ...c })), events: events.slice() } : base;
+    },
+    candles: async (symbol, tf, count = 500) => { await pause(250); return { pending: false, bars: specOf(symbol) ? barsOf(symbol, tf).slice(-count).map((b) => ({ ...b })) : [] }; },
+    marketWatch: async () => SPECS.map((x) => x.s),
+    setWatch: async (symbols) => { watch = symbols; return null; },
+    saveSettings: async (p) => { Object.assign(settings, p); return null; },
+    newKey: async () => { await pause(300); linked = true; return "jx_simulated0000000000000000000000000000000000000000"; },
+    unlink: async () => { linked = false; return null; },
+    order: async (a) => {
+      if (!settings.trading_enabled) throw new Error("Trading from J is switched off.");
+      if (a.lots > settings.max_lot) throw new Error(`Above your limit of ${settings.max_lot} lots per order.`);
+      return add({ kind: a.type === "market" ? "market" : "pending", symbol: a.symbol, side: a.side, order_type: a.type, volume: a.lots, price: a.price, sl: a.sl, tp: a.tp });
+    },
+    modify: async (ticket, sl, tp, price = null) => { const p = positions.find((x) => x.ticket === ticket) ?? orders.find((x) => x.ticket === ticket); return add({ kind: "modify", ticket, symbol: p?.symbol ?? null, sl, tp, price }); },
+    close: async (ticket, lots = null) => add({ kind: "close", ticket, symbol: positions.find((x) => x.ticket === ticket)?.symbol ?? null, volume: lots }),
+    cancel: async (ticket) => add({ kind: "cancel", ticket, symbol: orders.find((x) => x.ticket === ticket)?.symbol ?? null }),
+  };
+}
