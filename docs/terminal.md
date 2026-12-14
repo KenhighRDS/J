@@ -77,8 +77,11 @@ want, so leave it unless that EA has no trailing of its own.
 ## Scanner
 
 Pick one timeframe, press Scan. J reads the closed candles of every symbol in your watchlist on that timeframe and lists
-head and shoulders (and inverse), ascending and descending triangles, and rectangles. Click a row to see it drawn on the
-chart.
+head and shoulders (and inverse), ascending and descending triangles, and rectangles. Click a row and the chart takes
+that symbol and timeframe, moves to the candles of the shape, and comes into view if the page had scrolled away from it.
+The shape is drawn as a white outline through its swing points, with its neckline or sides as dashed amber lines; a
+head and shoulders has its shoulders and head named. The label in the corner of the chart says which shape it is, and
+its cross takes the shape off again.
 
 Rules, all measured in ATR so they mean the same on gold and on EURUSD, are in `src/lib/terminal/patterns.ts`
 (`PATTERN_RULES`). Shapes are built from swing points that are only known a few bars after they happen, and the scan
@@ -100,6 +103,36 @@ The symbol list is everything the broker offers, not only what MT5's Market Watc
 ## Drawing on the chart
 
 "Draw" opens the tools: pen, straight line, level, box, text and an eraser, in five colours, with undo and clear. Drawings are tied to time and price, so they stay on their candles when the chart moves or the timeframe changes. They are saved per symbol for your account and show in every window and layout of that symbol. Up to 400 per symbol.
+
+With no tool in hand a drawing can be changed:
+
+- Click it to select it. A line shows a grip at each end, a box at each corner, a level in its middle.
+- Drag the drawing to move it; drag a grip to reshape it (the other end of a line, or the opposite corner of a box, stays put).
+- The small bar at the bottom of the chart changes its colour or deletes it. Delete or Backspace deletes it too; Escape lets it go.
+- Click a text twice (or press Edit) to change its words.
+- Undo takes back the last change of any kind (a new drawing, a move, a delete, Clear all), up to 60 steps per symbol while the page is open.
+
+A click on empty chart still scrolls the chart as before. The stop, target and order handles keep their own drag.
+
+## Trades on the chart
+
+Every open trade and pending order of the chart's symbol is drawn without opening MT5:
+
+- the open price of a trade, with its side, lots and its result so far in pips;
+- its stop and its target, each with its distance in pips, draggable;
+- a pending limit or stop order with its own stop and target, draggable;
+- an arrow on the candle where each open trade started;
+- closed trades (see below): an arrow at the open, a square at the close with the result in pips, and a dashed line between.
+
+Labels of lines that sit close together stand side by side. Closed trades can be taken off the charts with the switch in the History tab.
+
+## Trade history
+
+The History tab lists the closed trades of the linked MT5 account, newest first: when it closed, symbol, side, lots, when it opened, open and close price, the result in pips, and how it closed (stop hit, target hit, closed from J, closed in MT5, closed by another EA, stop out). The line above the table counts the trades, the wins and the losses and adds the pips up; it can be narrowed to the symbol on the chart. Press a symbol in the list and the chart goes to that trade.
+
+How it gets there: the EA (version 1.12 or newer) sends the trades closed in the last 12 months, 40 per call and oldest first, then each new one a moment after it closes. Only prices and times are sent, no money. J keeps the newest 5000 per link. A position closed in parts shows one row per part. A trade whose opening is older than the history MT5 holds is left out, because its open price is not known. If MT5 is moved to another account, the list shows that account's trades only.
+
+With an older EA the tab says so: download the EA again under Settings, compile it and put it back on the chart. The connection code stays the same.
 
 ## Pips, not money
 
@@ -145,6 +178,7 @@ against a simulated EA. Before any live account:
 3. Switch trailing on with one demo trade open and watch the stop move in the Experts log.
 4. Close MT5 mid-order and confirm the page says so and nothing is left half done.
 5. Set a price alert close to the market, close the page, and check the notification arrives. The alert sender (`terminal-alerts`) has not run against the live project yet.
+6. Version 1.12 (trade history) has not been compiled either. After compiling it, close a demo trade and compare its row in the History tab with MT5's own History tab: times, prices and how it closed.
 
 ## Not built yet
 
@@ -153,6 +187,7 @@ for now), measured pattern hit rates, your own custom indicators beyond EMA, Bol
 
 ## For developers
 
+- Trade history: `20261216000100_terminal_history.sql`. `terminal_sync` is now a thin layer over the earlier function (renamed `terminal_sync_core`, not callable from outside): it stores `hist` and ends its answer with `h|<close time in ms of the newest trade held>`, which is what tells the EA to send more.
 - Database: `supabase/migrations/20261214000100_access_expiry.sql`, `20261214000200_terminal.sql`. Every table is closed to the app; all access is through `terminal_*` functions. The EA authenticates with its link key in `terminal_sync(key, snapshot)`.
 - Tests: `supabase/tests/assertions.sql` (blocks "access that runs out" and "terminal"), `tests/terminal-*.test.ts`.
 - Page: `src/routes/terminal/`, logic in `src/lib/terminal/`. `/__preview/terminal?state=live|fresh|viewer|offline|empty` runs it on a pretend MT5 in development builds only.

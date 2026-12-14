@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DRAW_COLORS, hit, paint, simplify, tidy, type Drawing, type ToXY } from "../src/lib/terminal/draw.ts";
+import { DRAW_COLORS, gripAt, grips, hit, paint, reshape, shift, simplify, tidy, type Drawing, type ToXY } from "../src/lib/terminal/draw.ts";
 
 // a pretend chart: one second is one pixel across, one unit of price is one pixel down
 const toXY: ToXY = (t, p) => ({ x: t, y: p });
@@ -204,3 +204,78 @@ test("tidy: what it returns survives a second pass unchanged, and is a copy", ()
   assert.deepEqual(twice, once);
   assert.notEqual(once[0].pts[0], src[0].pts[0]);
 });
+
+// ---- picking a drawing up: grips, reshaping, moving ----
+{
+  // one second is one pixel across, one unit of price is one pixel up from y = 1000
+  const to: ToXY = (t, p) => ({ x: t, y: 1000 - p });
+  const from = (x: number, y: number) => ({ t: x, p: 1000 - y });
+  const line: Drawing = { id: "l", k: "line", c: "#f5f5f7", pts: [{ t: 100, p: 500 }, { t: 300, p: 600 }] };
+  const box: Drawing = { id: "b", k: "rect", c: "#f5f5f7", pts: [{ t: 100, p: 500 }, { t: 300, p: 600 }] };
+  const level: Drawing = { id: "h", k: "hline", c: "#f5f5f7", pts: [{ t: 100, p: 500 }] };
+  const pen: Drawing = { id: "p", k: "pen", c: "#f5f5f7", pts: [{ t: 10, p: 10 }, { t: 20, p: 30 }, { t: 40, p: 20 }] };
+  const text: Drawing = { id: "t", k: "text", c: "#f5f5f7", pts: [{ t: 50, p: 50 }], text: "Supply" };
+
+  test("a line has a grip at each end, a box at each corner, a level in the middle, a stroke and a text none", () => {
+    assert.deepEqual(grips(line, to, 800), [{ x: 100, y: 500 }, { x: 300, y: 400 }]);
+    assert.deepEqual(grips(box, to, 800), [{ x: 100, y: 500 }, { x: 300, y: 400 }, { x: 300, y: 500 }, { x: 100, y: 400 }]);
+    assert.deepEqual(grips(level, to, 800), [{ x: 400, y: 500 }]);
+    assert.equal(grips(pen, to, 800).length, 0);
+    assert.equal(grips(text, to, 800).length, 0);
+    assert.equal(grips(line, () => null, 800).length, 0, "nothing while the chart cannot place it");
+  });
+
+  test("the grip under the pointer is found within reach and not beyond it", () => {
+    assert.equal(gripAt(line, to, 303, 398, 6, 800), 1);
+    assert.equal(gripAt(line, to, 200, 450, 6, 800), -1, "the middle of the line is not a grip");
+    assert.equal(gripAt(box, to, 296, 503, 6, 800), 2);
+    assert.equal(gripAt(box, to, 330, 520, 6, 800), -1);
+  });
+
+  test("dragging an end of a line leaves the other end where it was", () => {
+    assert.deepEqual(reshape(line, 0, { t: 50, p: 450 }).pts, [{ t: 50, p: 450 }, { t: 300, p: 600 }]);
+    assert.deepEqual(reshape(line, 1, { t: 350, p: 700 }).pts, [{ t: 100, p: 500 }, { t: 350, p: 700 }]);
+    assert.equal(reshape(line, 0, { t: 50, p: 450 }).id, "l");
+  });
+
+  test("dragging a corner of a box leaves the opposite corner where it was", () => {
+    const opposite = (d: Drawing, i: number) => grips(d, to, 800)[[1, 0, 3, 2][i]];
+    for (let i = 0; i < 4; i++) {
+      const next = reshape(box, i, { t: 222, p: 555 });
+      assert.deepEqual(grips(next, to, 800)[i], { x: 222, y: 445 }, `corner ${i} follows the pointer`);
+      assert.deepEqual(opposite(next, i), opposite(box, i), `the corner across from ${i} stays`);
+    }
+  });
+
+  test("a level only changes its price, and a stroke cannot be reshaped", () => {
+    assert.deepEqual(reshape(level, 0, { t: 999, p: 520 }).pts, [{ t: 100, p: 520 }]);
+    assert.equal(reshape(pen, 0, { t: 1, p: 1 }), pen);
+  });
+
+  test("moving a drawing moves every point by the same distance on screen", () => {
+    const moved = shift(pen, to, from, 15, -40)!;
+    assert.deepEqual(moved.pts, [{ t: 25, p: 50 }, { t: 35, p: 70 }, { t: 55, p: 60 }]);
+    assert.equal(moved.id, "p"); assert.equal(pen.pts[0].t, 10, "the original is untouched");
+    assert.deepEqual(shift(text, to, from, 0, 10)!.pts, [{ t: 50, p: 40 }]);
+    assert.equal(shift(line, () => null, from, 5, 5), null, "not while the chart cannot place it");
+    assert.equal(shift(line, to, () => null, 5, 5), null);
+  });
+
+  test("a moved or reshaped drawing is still found where it now is, and passes the storage check", () => {
+    const moved = shift(line, to, from, 100, 0)!;
+    assert.equal(hit(moved, to, 300, 450, 4, 800), true);
+    assert.equal(hit(moved, to, 200, 450, 4, 800), false);
+    assert.equal(tidy([moved, reshape(box, 2, { t: 400, p: 450 })]).length, 2);
+  });
+
+  test("the selected drawing is painted with its grips, and the others without", () => {
+    const calls: string[] = [];
+    const ctx = new Proxy({}, { get: (_, k) => (typeof k === "string" && /^[a-z]/.test(k) ? (...a: unknown[]) => { calls.push(`${k}:${a.length}`); } : undefined), set: () => true }) as unknown as CanvasRenderingContext2D;
+    paint(ctx, [line, pen], to, { scale: 1, w: 800, h: 1000, sel: "l" });
+    const arcs = calls.filter((c) => c.startsWith("arc")).length;
+    calls.length = 0;
+    paint(ctx, [line, pen], to, { scale: 1, w: 800, h: 1000 });
+    assert.equal(arcs, 2, "two grips for a line");
+    assert.equal(calls.filter((c) => c.startsWith("arc")).length, 0);
+  });
+}

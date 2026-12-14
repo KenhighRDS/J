@@ -3,7 +3,7 @@
 // area, photographed, and set between a header (symbol, timeframe, last price, time) and a small footer.
 // Nothing about the account goes in: no balance, no lot sizes, no profit.
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { Chart, type ChartLine, type ChartView, type IndicatorKey } from "./Chart";
+import { Chart, type ChartLine, type ChartTrade, type ChartView, type IndicatorKey } from "./Chart";
 import type { Bar, Pattern } from "../../lib/terminal/types";
 import { fmtPrice } from "../../lib/terminal/math";
 import { paint, type Drawing } from "../../lib/terminal/draw";
@@ -94,14 +94,14 @@ function compose(f: (typeof FORMATS)[number], shot: HTMLCanvasElement, view: Cha
 }
 
 export function ShareChart(props: {
-  symbol: string; tf: string; bars: Bar[]; digits: number; tick: number; lines: ChartLine[]; indicators: IndicatorKey[]; pattern: Pattern | null; drawings: Drawing[];
+  symbol: string; tf: string; bars: Bar[]; digits: number; tick: number; lines: ChartLine[]; indicators: IndicatorKey[]; pattern: Pattern | null; drawings: Drawing[]; trades?: ChartTrade[];
   /** the stretch of bars the chart shows on screen: the picture shows the same */
   range?: { from: number; to: number } | null; onClose: () => void;
 }) {
   const { onClose } = props;
   // the picture is of the moment the dialog opened: a price ticking underneath must not redraw it every second
   const [snap] = useState(() => ({
-    symbol: props.symbol, tf: props.tf, bars: props.bars, digits: props.digits, tick: props.tick, indicators: props.indicators, pattern: props.pattern, drawings: props.drawings, range: props.range ?? null,
+    symbol: props.symbol, tf: props.tf, bars: props.bars, digits: props.digits, tick: props.tick, indicators: props.indicators, pattern: props.pattern, drawings: props.drawings, trades: props.trades ?? [], range: props.range ?? null,
     // price levels only: the notes beside them go, lot sizes come off the labels ("Buy 0.10" becomes "Buy"), and a change still on its way is left out
     lines: props.lines.filter((l) => l.tone !== "ghost").map((l): ChartLine => ({ id: l.id, price: l.price, tone: l.tone, label: l.label.replace(/\s+\d+(?:[.,]\d+)?\s*$/, ""), draggable: false })),
   }));
@@ -186,7 +186,7 @@ export function ShareChart(props: {
         {/* the chart the picture is taken of: out of sight, out of reach, at the size of the picture's chart area */}
         {pending ? (
           <div key={format} aria-hidden inert style={{ position: "fixed", left: -20000, top: 0, width: L.chart.w, height: L.chart.h, pointerEvents: "none" }}>
-            <Chart bars={snap.bars} digits={snap.digits} tick={snap.tick} lines={snap.lines} indicators={snap.indicators} pattern={snap.pattern} view={view} range={snap.range} scale={SCALE} />
+            <Chart bars={snap.bars} digits={snap.digits} tick={snap.tick} lines={snap.lines} indicators={snap.indicators} pattern={snap.pattern} trades={snap.trades} view={view} range={snap.range} scale={SCALE} />
           </div>
         ) : null}
       </div>

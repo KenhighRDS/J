@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { barTimeOf, closeReason, closedPips, fmtBrokerTime, focusRange, historyTotals, indexOfTime, timeOfIndex, versionAtLeast, type ClosedTrade } from "../src/lib/terminal/math.ts";
 import { FX_PAIRS, LINK_CODE_MAX, entryProblem, fmtPips, linkCode, levelProblem, lotsForRisk, mergeTail, pipsFor, presetSymbols, moneyFor, rMultiple, snapLots, snapPrice, statusView, toBars, type Command, type SymbolInfo } from "../src/lib/terminal/math.ts";
 import { accessLine, hasForex, homeFor } from "../src/lib/channels.ts";
 
@@ -144,3 +145,85 @@ test("the FX, gold and oil preset follows the broker's own names", () => {
   assert.deepEqual(presetSymbols(["EURUSDm", "XAUUSDm", "GOLD", "BRENT", "EURUSDmicro"]), ["EURUSDm", "XAUUSDm", "BRENT"]);
   assert.deepEqual(presetSymbols(["US500", "DE40"]), []);
 });
+
+// ---- trade history: pips only ----
+{
+  const trade = (o: Partial<ClosedTrade>): ClosedTrade => ({ deal: 1, position_id: 1, symbol: "EURUSD", side: "buy", volume: 0.1, price_open: 1.1, price_close: 1.1, opened_at: 1000, closed_at: 2000, closed_msc: 2000000,
+    sl: null, tp: null, reason: null, magic: 0, comment: null, digits: 5, ...o });
+
+  test("a closed trade's result is the distance from open to close in pips, signed by its side", () => {
+    assert.equal(closedPips(trade({ price_open: 1.1, price_close: 1.1025 })), 25);
+    assert.equal(closedPips(trade({ side: "sell", price_open: 1.1, price_close: 1.1025 })), -25);
+    assert.equal(closedPips(trade({ symbol: "XAUUSD", digits: 2, price_open: 2400, price_close: 2412.5 })), 125);
+    assert.equal(closedPips(trade({ symbol: "USDJPY.s", digits: 3, side: "sell", price_open: 155.2, price_close: 154.9 })), 30);
+    assert.equal(closedPips(trade({ digits: null, price_open: 1.1, price_close: 1.0990 })), -10, "no digits on record: a five-digit quote is assumed");
+  });
+
+  test("the totals count wins and losses in pips and leave a flat trade out of both", () => {
+    const list = [trade({ price_close: 1.102 }), trade({ price_close: 1.0985 }), trade({ price_close: 1.1 }), trade({ side: "sell", price_close: 1.097 })];
+    assert.deepEqual(historyTotals(list), { trades: 4, wins: 2, losses: 1, pips: 35 });
+    assert.deepEqual(historyTotals([]), { trades: 0, wins: 0, losses: 0, pips: 0 });
+  });
+
+  test("how a trade closed is said in plain words, and a close sent from J is told apart from another EA's", () => {
+    assert.equal(closeReason({ reason: "sl", magic: 0 }), "Stop hit");
+    assert.equal(closeReason({ reason: "tp", magic: 0 }), "Target hit");
+    assert.equal(closeReason({ reason: "expert", magic: 770077 }), "Closed from J");
+    assert.equal(closeReason({ reason: "expert", magic: 20251 }), "Closed by an EA");
+    assert.equal(closeReason({ reason: "manual", magic: 0 }), "Closed in MT5");
+    assert.equal(closeReason({ reason: null, magic: null }), "Closed");
+  });
+
+  test("EA versions compare as numbers, part by part", () => {
+    assert.equal(versionAtLeast("1.12", "1.12"), true);
+    assert.equal(versionAtLeast("1.11", "1.12"), false);
+    assert.equal(versionAtLeast("1.9", "1.12"), false, "1.9 is older than 1.12");
+    assert.equal(versionAtLeast("2.0", "1.12"), true);
+    assert.equal(versionAtLeast("1.12.1", "1.12"), true);
+    assert.equal(versionAtLeast(null, "1.12"), false);
+    assert.equal(versionAtLeast("beta", "1.12"), false);
+  });
+
+  test("a broker time is shown as the broker's clock reads, whatever the reader's time zone", () => {
+    assert.equal(fmtBrokerTime(Date.UTC(2026, 11, 14, 16, 49, 38) / 1000), "14 Dec 16:49");
+    assert.equal(fmtBrokerTime(Date.UTC(2026, 0, 5, 3, 7) / 1000), "5 Jan 03:07");
+    assert.equal(fmtBrokerTime(null), ""); assert.equal(fmtBrokerTime(0), "");
+  });
+}
+
+// ---- where a moment sits among the candles ----
+{
+  // hourly bars with a weekend gap after the third
+  const bars = [0, 3600, 7200, 180000, 183600].map((t) => ({ t, o: 1, h: 1, l: 1, c: 1, v: 1 }));
+
+  test("a time maps to a bar index and back, across a gap and past both ends", () => {
+    assert.equal(indexOfTime(bars, 3600), 1);
+    assert.equal(indexOfTime(bars, 5400), 1.5);
+    assert.equal(indexOfTime(bars, 93600), 2.5, "halfway through the weekend is halfway between the two bars around it");
+    assert.equal(indexOfTime(bars, -3600), -1);
+    assert.equal(indexOfTime(bars, 187200), 5);
+    for (const i of [-2, 0, 0.25, 2.5, 4, 6.5]) assert.ok(Math.abs(indexOfTime(bars, timeOfIndex(bars, i)) - i) < 1e-9, `index ${i} survives the round trip`);
+  });
+
+  test("a moment belongs to the bar it falls in; before the first bar it belongs to none", () => {
+    assert.equal(barTimeOf(bars, 3600), 3600);
+    assert.equal(barTimeOf(bars, 7199), 3600);
+    assert.equal(barTimeOf(bars, 100000), 7200, "a moment in the gap belongs to the last bar before it");
+    assert.equal(barTimeOf(bars, 999999), 183600, "a moment after the last bar belongs to it");
+    assert.equal(barTimeOf(bars, -1), null);
+    assert.equal(barTimeOf(bars, null), null);
+    assert.equal(barTimeOf([], 5), null);
+  });
+
+  test("a stretch to show gets room around it, and keeps the newest bar in sight when it ends near it", () => {
+    const many = Array.from({ length: 600 }, (_, i) => ({ t: i * 3600, o: 1, h: 1, l: 1, c: 1, v: 1 }));
+    const old = focusRange(many, 100 * 3600, 150 * 3600)!;
+    assert.ok(old.from < 100 && old.from >= 70 && old.to > 150 && old.to <= 180, `an old stretch is framed on its own: ${JSON.stringify(old)}`);
+    const recent = focusRange(many, 500 * 3600, 580 * 3600)!;
+    assert.ok(recent.from < 500 && recent.to === 607, `a recent one runs on to the newest bar: ${JSON.stringify(recent)}`);
+    const tiny = focusRange(many, 300 * 3600, 300 * 3600)!;
+    assert.ok(tiny.to - tiny.from >= 20, "a single moment still gets a readable stretch of bars");
+    assert.equal(focusRange(many, -9000, -5000), null, "before the first bar: nothing to show");
+    assert.equal(focusRange([], 1, 2), null);
+  });
+}

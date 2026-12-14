@@ -40,3 +40,8 @@ input:not(.jt *), button:not(.jt *) { font: inherit; }
 @layer base { .jt input, .jt button { font: inherit; } }
 input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; }
 .focus-ring:focus-visible { outline: 2px solid #bfc3c9; outline-offset: 2px; }
+/* The pointer over a drawing on a terminal chart: the chart library sets its own cursor on its elements, so this has to win. */
+[data-draw-cursor="pointer"], [data-draw-cursor="pointer"] * { cursor: pointer !important; }
+[data-draw-cursor="move"], [data-draw-cursor="move"] * { cursor: move !important; }
+[data-draw-cursor="ns"], [data-draw-cursor="ns"] * { cursor: ns-resize !important; }
+[data-draw-cursor="grabbing"], [data-draw-cursor="grabbing"] * { cursor: grabbing !important; }

@@ -2,7 +2,7 @@
 // Every price here is drawn by a seeded random walk (plus one hand-drawn head and shoulders). None of it is market data.
 import type { Account, Alert, Settings, TerminalApi, TerminalEvent, TerminalState, Tf } from "../../lib/terminal/api";
 import type { Drawing } from "../../lib/terminal/draw";
-import { FX_PAIRS, type Command, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
+import { FX_PAIRS, type ClosedTrade, type Command, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
 import type { Bar } from "../../lib/terminal/types";
 
 const TF_SEC: Record<Tf, number> = { M1: 60, M5: 300, M15: 900, M30: 1800, H1: 3600, H4: 14400, D1: 86400, W1: 604800 };
@@ -56,7 +56,7 @@ export function makeSim(mode: SimMode = "live"): TerminalApi {
   const price = new Map<string, number>(SPECS.map((x) => [x.s, barsOf(x.s, "H1")[599].c]));
   let linked = mode !== "fresh", watch = mode === "empty" ? [] : SPECS.map((x) => x.s), seq = 5550, evId = 1;
   const settings: Settings = { trading_enabled: mode !== "empty", max_lot: 1, max_positions: 8, daily_loss_limit: 500, trail_enabled: true, trail_scope: "manual", trail_atr_period: 14, trail_atr_tf: "H1", trail_atr_mult: 2, trail_start_atr: 1, trail_step_atr: 0.25 };
-  const account: Account = { login: "50012345", server: "Demo-Server", company: "Simulated broker", currency: "USD", balance: 10000, equity: 10000, margin: 0, margin_free: 10000, leverage: 100, trade_allowed: true, hedging: true, ea_version: "1.00", house: true };
+  const account: Account = { login: "50012345", server: "Demo-Server", company: "Simulated broker", currency: "USD", balance: 10000, equity: 10000, margin: 0, margin_free: 10000, leverage: 100, trade_allowed: true, hedging: true, ea_version: "1.12", house: true };
   const xau = price.get("XAUUSD")!, jpy = price.get("USDJPY.s")!;
   const positions: Position[] = mode === "empty" ? [] : [
     { ticket: 5541, symbol: "XAUUSD", side: "buy", volume: 0.2, price_open: +(xau - 6.4).toFixed(2), sl: +(xau - 15).toFixed(2), tp: +(xau + 22).toFixed(2), price_current: xau, profit: 0, swap: -0.8, magic: 0, comment: "", opened_at: now0 - 5400 },
@@ -65,6 +65,18 @@ export function makeSim(mode: SimMode = "live"): TerminalApi {
   const orders: PendingOrder[] = mode === "empty" ? [] : [{ ticket: 5547, symbol: "XAUUSD", type: "buy_limit", volume: 0.1, price: +(xau - 11).toFixed(2), sl: +(xau - 19).toFixed(2), tp: +(xau + 9).toFixed(2), magic: 770077, comment: "J:1c0ffee1", placed_at: now0 - 1200 }];
   const commands: Command[] = []; const events: TerminalEvent[] = mode === "empty" ? [] : [{ id: evId++, at: new Date(Date.now() - 240000).toISOString(), kind: "trail", body: `Stop trailed: BUY XAUUSD #5541 to ${(xau - 15).toFixed(2)}` }];
   const specOf = (s: string) => SPECS.find((x) => x.s === s)!;
+  // closed trades, laid on the hourly candles so their marks sit on real bars: [symbol, bars back at open, bars held, side, how it closed]
+  let dealId = 88100;
+  const closed: ClosedTrade[] = mode === "empty" || mode === "viewer" ? [] : ([
+    ["XAUUSD", 150, 14, "buy", "tp"], ["XAUUSD", 118, 9, "sell", "sl"], ["EURUSD", 96, 20, "buy", "manual"], ["XAUUSD", 74, 11, "buy", "sl"],
+    ["USDJPY.s", 60, 6, "sell", "tp"], ["XAUUSD", 44, 16, "sell", "expert"], ["GBPUSD", 30, 5, "buy", "tp"], ["XAUUSD", 20, 7, "buy", "manual"],
+  ] as const).map(([sym, back, held, side, reason]) => {
+    const b = barsOf(sym, "H1"), a = b[599 - back], z = b[599 - back + held], d = specOf(sym).digits;
+    // a stop only ever closes at a loss here and a target at a gain: the label follows the drawn prices
+    const won = side === "buy" ? z.c > a.c : z.c < a.c, why = reason === "tp" || reason === "sl" ? (won ? "tp" : "sl") : reason;
+    return { deal: dealId++, position_id: dealId + 4000, symbol: sym, side, volume: sym === "XAUUSD" ? 0.2 : 0.5, price_open: a.c, price_close: z.c, opened_at: a.t + 1500, closed_at: z.t + 900, closed_msc: (z.t + 900) * 1000,
+      sl: why === "sl" ? z.c : null, tp: why === "tp" ? z.c : null, reason: why, magic: why === "expert" ? 770077 : 0, comment: "", digits: d };
+  });
   const info = (s: string): SymbolInfo => { const sp = specOf(s), p = price.get(s)!, pt = 1 / 10 ** sp.digits, spread = pt * (s === "XAUUSD" ? 30 : 12);
     return { s, digits: sp.digits, point: pt, tick_size: pt, tick_value: sp.tv, contract: 100, vol_min: 0.01, vol_max: 100, vol_step: 0.01, stops: 0, bid: +p.toFixed(sp.digits), ask: +(p + spread).toFixed(sp.digits), qt: Math.floor(Date.now() / 1000), live: mode !== "offline" }; };
   const pl = (p: Position) => { const i = info(p.symbol), cur = p.side === "buy" ? i.bid! : i.ask!; p.price_current = cur; p.profit = +(((p.side === "buy" ? cur - p.price_open : p.price_open - cur) / i.tick_size!) * i.tick_value! * p.volume).toFixed(2); };
@@ -106,6 +118,9 @@ export function makeSim(mode: SimMode = "live"): TerminalApi {
         const k = positions.findIndex((x) => x.ticket === c.ticket);
         if (k < 0) { c.status = "rejected"; c.message = "That trade is no longer open."; continue; }
         const p = positions[k], vol = c.volume ?? p.volume; pl(p);
+        const at = Math.floor(Date.now() / 1000);
+        closed.push({ deal: dealId++, position_id: p.ticket, symbol: p.symbol, side: p.side, volume: vol, price_open: p.price_open, price_close: p.price_current!, opened_at: p.opened_at, closed_at: at, closed_msc: Date.now(),
+          sl: p.sl, tp: p.tp, reason: "expert", magic: 770077, comment: "", digits: specOf(p.symbol).digits });
         c.fill_price = p.price_current; c.fill_volume = vol; account.balance = +(account.balance! + (p.profit ?? 0) * (vol / p.volume)).toFixed(2);
         if (vol >= p.volume - 1e-9) positions.splice(k, 1); else p.volume = +(p.volume - vol).toFixed(2);
       } else if (c.kind === "cancel") {
@@ -170,6 +185,7 @@ export function makeSim(mode: SimMode = "live"): TerminalApi {
     alertMove: async (id, price) => { const a = alerts.find((x) => x.id === id), bid = a ? info(a.symbol)?.bid : null; if (a && bid != null) Object.assign(a, { price, side: price > bid ? "above" : "below", status: "active", fired_at: null, fired_price: null }); return null; },
     alertRemove: async (id) => { const k = alerts.findIndex((x) => x.id === id); if (k >= 0) alerts.splice(k, 1); return null; },
     patternWatch: async (tfs, members) => { patternTfs = tfs.slice(); patternMembers = members; return null; },
+    history: async (limit = 200, before = null) => { await pause(120); return closed.filter((t) => before == null || t.closed_msc < before).sort((a, b) => b.closed_msc - a.closed_msc).slice(0, limit).map((t) => ({ ...t })); },
     notices: async () => alerts.filter((a) => a.status === "fired").map((a, i) => ({ id: i + 1, kind: "price" as const, symbol: a.symbol, tf: null, title: `${a.symbol} is ${a.side === "above" ? "up" : "down"} at ${a.price}`, body: `${a.note ? `${a.note}. ` : ""}Price now ${a.fired_price}.`, at: a.fired_at! })),
   };
 }

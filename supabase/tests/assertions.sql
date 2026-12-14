@@ -421,7 +421,7 @@ do $$ declare k text := (select t.k from _term t where t.who = 'admin'); r text;
   r := public.terminal_sync(k, '{"v":"1.00","acct":{"login":"5001","server":"Demo-Server","company":"Broker","cur":"USD","bal":10000,"eq":10000,"free":10000,"lev":100,"trade":true,"hedge":true},
     "mw":["XAUUSD","USDJPY.s"],"sym":[{"s":"XAUUSD","dg":2,"pt":0.01,"ts":0.01,"tv":1,"cs":100,"vmin":0.01,"vmax":100,"vstep":0.01,"sl":0}],
     "q":[{"s":"XAUUSD","b":2400.00,"a":2400.30,"t":1765700000}],"pos":[],"ord":[]}');
-  assert r = 'cfg|0|3000|0|0.10|5|0|0|0|14|H1|2.0|1.0|0.25|0', format('first answer: settings only, slow pace, trading and trailing off: %s', r);
+  assert r = 'cfg|0|3000|0|0.10|5|0|0|0|14|H1|2.0|1.0|0.25|0;h|0', format('first answer: settings only, slow pace, trading and trailing off, and a request for the trade history from the start: %s', r);
 end $$;
 set role authenticated; set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
 do $$ declare st jsonb; n int := 0; cid uuid; begin
@@ -496,6 +496,45 @@ do $$ declare k text := (select t.k from _term t where t.who = 'admin'); c3 uuid
   assert (select status = 'expired' and message like 'No answer from MT5%' from public.terminal_commands where id = c4), 'no answer is reported as no answer';
   r := public.terminal_sync(k, ('{"res":[{"id":"' || c4 || '","ok":true,"rc":10009,"msg":"Request completed","ticket":555,"price":2401.00,"vol":0.05}]}')::jsonb);
   assert (select status = 'done' and fill_volume = 0.05 from public.terminal_commands where id = c4), 'a late answer still tells the truth';
+end $$;
+-- trade history: the EA uploads closed trades in batches, the page reads its own back, and no money is kept
+do $$ declare k text := (select t.k from _term t where t.who = 'admin'); r text; begin
+  r := public.terminal_sync(k, '{"hist":[
+    {"d":9001,"pos":555,"s":"XAUUSD","sd":"buy","v":0.05,"o":2400.42,"c":2401.00,"ot":1765700002,"ct":1765700600,"cm":1765700600123,"sl":2390,"tp":2420,"r":"expert","m":770077,"cmt":"J:abc","dg":2},
+    {"d":9002,"pos":556,"s":"XAUUSD","sd":"sell","v":0.10,"o":2410.00,"c":2415.50,"ot":1765701000,"ct":1765702000,"cm":1765702000456,"sl":2415.5,"tp":0,"r":"sl","m":0,"cmt":"","dg":2},
+    {"d":9003,"pos":557,"s":"bad symbol","sd":"buy","v":0.10,"o":1,"c":1,"ot":1,"ct":1,"cm":1,"r":"manual","dg":2},
+    {"d":9004,"pos":558,"s":"XAUUSD","sd":"hold","v":0.10,"o":1,"c":1,"ot":1,"ct":1,"cm":1,"r":"manual","dg":2}]}');
+  assert r like '%;h|1765702000456', format('the answer names the newest trade J holds, so the EA sends only what came after: %s', r);
+  assert (select count(*) = 2 from public.terminal_trades), 'two trades stored; a bad symbol and a bad side are dropped';
+  assert (select reason = 'sl' and tp is null and account_login = '5001' from public.terminal_trades where deal = 9002), 'a stop-out by the stop is kept as such, on its account';
+  r := public.terminal_sync(k, '{"hist":[{"d":9002,"pos":556,"s":"XAUUSD","sd":"sell","v":0.10,"o":2410.00,"c":2415.60,"ot":1765701000,"ct":1765702000,"cm":1765702000456,"sl":2415.5,"tp":0,"r":"sl","m":0,"cmt":"","dg":2}]}');
+  assert (select count(*) = 2 and bool_or(price_close = 2415.60) from public.terminal_trades), 'the same deal sent twice is one row';
+  assert public.terminal_sync('jx_wrongwrongwrongwrongwrong', '{"hist":[{"d":1,"s":"XAUUSD","sd":"buy","v":1,"o":1,"c":1,"ct":1,"cm":1}]}') = 'err|key'
+     and (select count(*) = 2 from public.terminal_trades), 'an unknown key stores nothing';
+end $$;
+set role authenticated; set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+do $$ declare h jsonb; ok boolean := false; begin
+  h := public.terminal_history();
+  assert jsonb_array_length(h) = 2 and (h -> 0 ->> 'deal')::bigint = 9002 and (h -> 1 ->> 'price_open')::numeric = 2400.42, format('the page reads its trades, newest first: %s', h);
+  assert not (h -> 0 ? 'link_id') and not (h -> 0 ? 'profit'), 'without the link, and with no money in it';
+  assert jsonb_array_length(public.terminal_history(1)) = 1 and (public.terminal_history(50, 1765702000456) -> 0 ->> 'deal')::bigint = 9001, 'older ones are asked for by close time';
+  begin perform 1 from public.terminal_trades; exception when insufficient_privilege then ok := true; end;
+  assert ok, 'the table itself is closed to the app';
+  ok := false;
+  begin perform public.terminal_sync_core('x', '{}'); exception when insufficient_privilege then ok := true; end;
+  assert ok, 'and the inner sync cannot be called from outside';
+end $$;
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+do $$ begin
+  assert public.terminal_history() = '[]'::jsonb, 'another member, who reads the house feed, sees none of the owner''s trades';
+end $$;
+reset role;
+-- MT5 moved to another account: its history starts empty, the first account's trades stay stored but are not shown
+do $$ declare k text := (select t.k from _term t where t.who = 'admin'); r text; begin
+  r := public.terminal_sync(k, '{"acct":{"login":"6002"}}');
+  assert r like '%;h|0', format('a new account is asked for its history from the start: %s', r);
+  r := public.terminal_sync(k, '{"acct":{"login":"5001"}}');
+  assert r like '%;h|1765702000456', 'and back on the first account J knows where it was';
 end $$;
 -- candles: asked once, served, then read
 set role authenticated; set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
@@ -667,6 +706,9 @@ do $$ declare ok boolean := false; begin
   assert jsonb_array_length(public.terminal_notices_list()) = 0, 'without the Alerts switch a member sees no notices';
   begin perform public.terminal_alert_add('XAUUSD', 2500); exception when others then ok := sqlerrm like 'no terminal access%'; end;
   assert ok, 'and cannot set an alert without the terminal';
+  ok := false;
+  begin perform public.terminal_history(); exception when others then ok := sqlerrm like 'no terminal access%'; end;
+  assert ok, 'nor read a trade history';
 end $$;
 set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
 select public.admin_set_channel('22222222-2222-2222-2222-222222222222', 'alerts', true);

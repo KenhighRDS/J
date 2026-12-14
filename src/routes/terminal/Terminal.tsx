@@ -3,15 +3,16 @@
 // window of its own on another screen.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Sheet } from "../../components/ui";
-import { api as liveApi, TIMEFRAMES, usePolled, useTerminalState, type Notice, type TerminalApi, type Tf } from "../../lib/terminal/api";
+import { api as liveApi, HISTORY_EA, TIMEFRAMES, usePolled, useTerminalState, type Notice, type TerminalApi, type Tf } from "../../lib/terminal/api";
 import { DRAW_COLORS, type Drawing, type Tool } from "../../lib/terminal/draw";
-import { fmtPips, fmtPrice, isBusy, levelProblem, pipsFor, presetSymbols, snapPrice, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
+import { closedPips, fmtPips, fmtPrice, isBusy, levelProblem, pipsFor, presetSymbols, snapPrice, versionAtLeast, type ClosedTrade, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
 import { scanPatterns } from "../../lib/terminal/patterns";
 import { AlertsPanel } from "./Alerts";
 import { ChartCell, type Cell } from "./Cell";
-import { INDICATORS, type ChartLine, type IndicatorKey } from "./Chart";
+import { INDICATORS, type ChartFocus, type ChartLine, type ChartTrade, type IndicatorKey } from "./Chart";
 import { Activity, Orders, Positions } from "./Dock";
 import { DrawTools } from "./Draw";
+import { History } from "./History";
 import { Scanner, patternName, type Scan, type ScanHit } from "./Scanner";
 import { LinkSteps, SettingsPanel } from "./Setup";
 import { Ticket, emptyDraft, type Draft } from "./Ticket";
@@ -20,7 +21,9 @@ const load = <T,>(key: string, fallback: T): T => { try { const v = localStorage
 const save = (key: string, value: unknown) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private mode: the choice just does not stick */ } };
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const isTf = (t: unknown): t is Tf => (TIMEFRAMES as readonly unknown[]).includes(t);
-const TABS = ["trade", "positions", "orders", "activity", "alerts", "scanner", "watchlist", "settings"] as const;
+/** Bring a part of the page into view (the charts after a pick in a list under them, on a page that scrolls). */
+const reveal = (id: string) => document.getElementById(id)?.scrollIntoView({ block: "nearest", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+const TABS = ["trade", "positions", "orders", "history", "activity", "alerts", "scanner", "watchlist", "settings"] as const;
 type Tab = (typeof TABS)[number];
 type Layout = 1 | 2 | 4;
 /** A window of its own: charts only, or the panels only. Read once from the address. */
@@ -155,6 +158,9 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
   const [picker, setPicker] = useState(false);
   const [scan, setScan] = useState<Scan>({ tf: "H1", running: false, done: 0, total: 0, hits: [], missing: [], at: null });
   const [shown, setShown] = useState<ScanHit | null>(null);
+  // the stretch of a chart the page was last asked to show: a found shape (on its timeframe) or a past trade (on any)
+  const [focus, setFocus] = useState<(ChartFocus & { symbol: string; tf: Tf | null; deal?: number }) | null>(null);
+  const [histMarks, setHistMarks] = useState(() => load<boolean>("jt.histMarks", true) !== false);
   const [tool, setTool] = useState<Tool>("none");
   const [color, setColor] = useState<string>(DRAW_COLORS[0]);
   const [drawn, setDrawn] = useState<Record<string, Drawing[]>>({});
@@ -199,6 +205,13 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
   const othersKey = others.map((o) => `${o.s}|${o.tf}`).join(",");
   const tails = usePolled(linked && others.length ? () => api.tails(others) : null, 1000, `${linked}|${othersKey}`);
   const tailFor = (c: Cell, i: number) => (i === active ? (stateFor === `${c.symbol}|${c.tf}` ? state?.tail : undefined) : tails.data?.[`${c.symbol}|${c.tf}`]);
+
+  // closed trades: MT5 uploads them a little after a trade closes, so look again shortly after the open trades change
+  const histOn = linked && own;
+  const histPoll = usePolled(histOn ? () => api.history(300) : null, 10000, `h${histOn}`);
+  const history = histPoll.data, refreshHistory = histPoll.refresh, openCount = positions.length;
+  useEffect(() => { if (!histOn) return; const t = setTimeout(refreshHistory, 3000); return () => clearTimeout(t); }, [histOn, openCount, refreshHistory]);
+  const eaOk = versionAtLeast(state?.account?.ea_version, HISTORY_EA);
 
   // alerts and what they sent
   const alertsPoll = usePolled(linked ? () => api.alerts() : null, 4000, `a${linked}`);
@@ -258,8 +271,17 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
     pendingDraw.current.delete(s);
     api.saveDrawings(s, items).catch((e) => setFlash(e instanceof Error ? e.message : "The drawing was not saved."));
   }, [api]);
-  const onDraw = (s: string | null, items: Drawing[]) => {
+  // every change to a symbol's drawings can be taken back, newest first (kept for as long as the page is open)
+  const undone = useRef(new Map<string, Drawing[][]>());
+  const [undoable, setUndoable] = useState<Record<string, number>>({});
+  const onDraw = (s: string | null, items: Drawing[], back = false) => {
     if (!s) return;
+    if (!back) {
+      const stack = undone.current.get(s) ?? [];
+      stack.push(drawn[s] ?? []); if (stack.length > 60) stack.shift();
+      undone.current.set(s, stack);
+    }
+    setUndoable((u) => ({ ...u, [s]: undone.current.get(s)?.length ?? 0 }));
     setDrawn((d) => ({ ...d, [s]: items }));
     pendingDraw.current.set(s, items);
     clearTimeout(saveTimers.current.get(s));
@@ -299,7 +321,7 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
   // Prices typed for one symbol mean nothing on another: every switch of chart clears them.
   const clearLevels = () => setDraft((d) => ({ ...d, price: null, sl: null, tp: null }));
   const setCell = (i: number, patch: Partial<Cell>) => setCells((cs) => cs.map((c, k) => (k === i ? { ...c, ...patch } : c)));
-  const pick = (s: string) => { if (s !== symbol) clearLevels(); setCell(active, { symbol: s }); setShown(null); };
+  const pick = (s: string) => { if (s !== symbol) clearLevels(); setCell(active, { symbol: s }); setShown(null); setFocus(null); };
   const activate = (i: number) => { if (i === active) return; if (cells[i].symbol !== symbol) clearLevels(); setActiveIdx(i); setTool("none"); };
   const changeLayout = (n: Layout) => { setLayout(n); if (activeIdx >= n) activate(0); };
 
@@ -311,7 +333,7 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
     const out: ChartLine[] = [], pips = (dist: number) => fmtPips(pipsFor(q, dist)) || undefined;   // the distance to a level, signed as a result
     for (const p of positions.filter((x) => x.symbol === s)) {
       const busy = commands.some((c) => c.ticket === p.ticket && isBusy(c));
-      out.push({ id: `pos:${p.ticket}:open`, price: p.price_open, tone: "entry", label: `${p.side === "buy" ? "Buy" : "Sell"} ${p.volume}` });
+      out.push({ id: `pos:${p.ticket}:open`, price: p.price_open, tone: "entry", label: `${p.side === "buy" ? "Buy" : "Sell"} ${p.volume}`, note: p.price_current != null ? pips(p.side === "buy" ? p.price_current - p.price_open : p.price_open - p.price_current) : undefined });
       if (p.sl != null) out.push({ id: `pos:${p.ticket}:sl`, price: p.sl, tone: "sl", label: "Stop", draggable: own && !busy, note: pips(p.side === "buy" ? p.sl - p.price_open : p.price_open - p.sl) });
       if (p.tp != null) out.push({ id: `pos:${p.ticket}:tp`, price: p.tp, tone: "tp", label: "Target", draggable: own && !busy, note: pips(p.side === "buy" ? p.tp - p.price_open : p.price_open - p.tp) });
     }
@@ -334,6 +356,19 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
     }
     return out;
   }), [cells, count, active, symbols, positions, orders, commands, alertList, draft, own]);
+
+  // trades on each chart: an arrow where every open trade started, and the closed trades of that symbol
+  const cellTrades = useMemo<ChartTrade[][]>(() => cells.slice(0, count).map((cell) => {
+    const s = cell.symbol;
+    if (!s) return [];
+    const out: ChartTrade[] = [];
+    if (histMarks || focus?.deal != null) {
+      const closed = (history ?? []).filter((t) => t.symbol === s && (histMarks || t.deal === focus?.deal)).slice(0, 40).reverse();
+      for (const t of closed) { const v = closedPips(t); out.push({ id: `h${t.deal}`, side: t.side, openT: t.opened_at, openP: t.price_open, closeT: t.closed_at, closeP: t.price_close, text: v == null ? undefined : fmtPips(v), tone: v == null || v === 0 ? "flat" : v > 0 ? "up" : "down" }); }
+    }
+    for (const p of positions) if (p.symbol === s) out.push({ id: `p${p.ticket}`, side: p.side, openT: p.opened_at, openP: p.price_open });
+    return out;
+  }), [cells, count, positions, history, histMarks, focus?.deal]);
 
   const onMove = (s: string | null) => (id: string, price: number) => {
     const [kind, ref, part] = id.split(":"), p = snapPrice(price, symbols.find((x) => x.s === s));
@@ -368,7 +403,20 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
     await Promise.all([worker(), worker(), worker()]);
     if (scanRun.current === run) setScan((v) => ({ ...v, running: false, hits: hits.slice(), missing, at: Date.now() }));
   };
-  const openHit = (h: ScanHit) => { if (h.symbol !== symbol) clearLevels(); setCell(active, { symbol: h.symbol, tf: h.tf }); setShown(h); };
+  // a pick in a list under the charts: the chart takes that symbol, moves to that stretch of candles, and comes into view
+  const openHit = (h: ScanHit) => {
+    if (h.symbol !== symbol) clearLevels();
+    const pts = h.pattern.points;
+    setCell(active, { symbol: h.symbol, tf: h.tf }); setShown(h);
+    if (pts.length) setFocus({ symbol: h.symbol, tf: h.tf, from: pts[0].t, to: pts[pts.length - 1].t, n: Date.now() });
+    reveal("jt-charts");
+  };
+  const openTrade = (t: ClosedTrade) => {
+    if (t.symbol !== symbol) clearLevels();
+    setCell(active, { symbol: t.symbol }); setShown(null);
+    setFocus({ symbol: t.symbol, tf: null, from: t.opened_at ?? t.closed_at, to: t.closed_at, n: Date.now(), deal: t.deal });
+    reveal("jt-charts");
+  };
   const openNotice = (n: Notice) => {
     setToasts((t) => t.filter((x) => x.id !== n.id));
     if (!n.symbol) return;
@@ -385,7 +433,7 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
   const tabs: { key: Tab; label: string; small?: boolean }[] = [
     ...(own ? [{ key: "trade" as const, label: "Trade", small: true }] : []),
     { key: "watchlist", label: "Watchlist", small: true },
-    ...(own ? [{ key: "positions" as const, label: `Trades${positions.length ? ` ${positions.length}` : ""}` }, { key: "orders" as const, label: `Orders${orders.length ? ` ${orders.length}` : ""}` }, { key: "activity" as const, label: busyCount ? "Activity…" : "Activity" }] : []),
+    ...(own ? [{ key: "positions" as const, label: `Trades${positions.length ? ` ${positions.length}` : ""}` }, { key: "orders" as const, label: `Orders${orders.length ? ` ${orders.length}` : ""}` }, { key: "history" as const, label: "History" }, { key: "activity" as const, label: busyCount ? "Activity…" : "Activity" }] : []),
     { key: "alerts", label: `Alerts${alertList.length ? ` ${alertList.length}` : ""}` },
     { key: "scanner", label: `Scanner${scan.hits.length ? ` ${scan.hits.length}` : ""}` },
     { key: "settings", label: own ? "Settings" : "Link MT5" },
@@ -432,7 +480,7 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
                   className="focus-ring flex w-full items-center justify-between rounded-[9px] px-2.5 py-2 text-left text-[14px] hover:bg-surface-2"><span>{i.label}</span><span className={`text-[12px] ${on ? "text-buy" : "text-muted"}`}>{on ? "On" : i.pane ? "Own pane" : ""}</span></button>
               ); })}
             </Menu>
-            <DrawTools tool={tool} onTool={setTool} color={color} onColor={setColor} count={items.length} onUndo={() => onDraw(symbol, items.slice(0, -1))} onClear={() => onDraw(symbol, [])} />
+            <DrawTools tool={tool} onTool={setTool} color={color} onColor={setColor} count={items.length} canUndo={!!symbol && (undoable[symbol] ?? 0) > 0} onUndo={() => { const prev = symbol ? undone.current.get(symbol)?.pop() : undefined; if (prev) onDraw(symbol, prev, true); }} onClear={() => onDraw(symbol, [])} />
             {!chartsOnly ? <button type="button" onClick={alertHere} disabled={!symbol} className={`${headBtn} disabled:opacity-40`}>Alert</button> : null}
             <div className="flex items-center gap-0.5">
               <div className="hidden items-center gap-0.5 md:flex" role="group" aria-label="Charts on screen">
@@ -468,13 +516,14 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
         {!chartsOnly && !panelOnly ? <aside className="hidden w-[224px] shrink-0 border-r border-border lg:block" aria-label="Watchlist">{watchlist}</aside> : null}
         <div className="flex min-w-0 flex-1 flex-col">
           {chartsOn ? (
-            <div className={`@container ${chartsOnly ? "min-h-0 flex-1" : `${count > 1 ? "h-[78vh]" : "h-[52vh]"} min-h-[300px] shrink-0 lg:h-auto lg:min-h-0 lg:flex-1`}`}>
+            <div id="jt-charts" className={`@container scroll-mt-24 ${chartsOnly ? "min-h-0 flex-1" : `${count > 1 ? "h-[78vh]" : "h-[52vh]"} min-h-[300px] shrink-0 lg:h-auto lg:min-h-0 lg:flex-1`}`}>
               <div className={`grid h-full gap-px bg-border ${gridShape}`}>
                 {cells.slice(0, count).map((cell, i) => {
                   const q = symbols.find((x) => x.s === cell.symbol);
                   return (
                     <ChartCell key={i} api={api} cell={cell} linked={linked} sym={q} tail={tailFor(cell, i)} indicators={indicators} lines={cellLines[i] ?? []} onMove={onMove(cell.symbol)}
-                      pattern={shown && shown.symbol === cell.symbol && shown.tf === cell.tf ? shown.pattern : null}
+                      pattern={shown && shown.symbol === cell.symbol && shown.tf === cell.tf ? shown.pattern : null} onPatternClose={() => setShown(null)}
+                      focus={focus && focus.symbol === cell.symbol && (focus.tf == null || focus.tf === cell.tf) ? focus : null} trades={cellTrades[i] ?? []}
                       drawings={cell.symbol ? drawn[cell.symbol] ?? [] : []} onDraw={(next) => onDraw(cell.symbol, next)} tool={tool} color={color} onToolDone={() => setTool("none")}
                       active={i === active} multi={count > 1} onActivate={() => activate(i)} emptyText={emptyText} sharing={shareIdx === i} onShareClose={() => setShareIdx(null)} />
                   );
@@ -500,6 +549,8 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
                 {tabOn === "watchlist" ? <div className={narrowOnly}>{watchlist}</div> : null}
                 {tabOn === "positions" ? <Positions positions={positions} symbols={symbols} commands={commands} canAct={online} onPick={pick} onModify={modifyPos} onClose={closePos} /> : null}
                 {tabOn === "orders" ? <Orders orders={orders} symbols={symbols} commands={commands} canAct={online} onPick={pick} onModify={modifyOrd} onCancel={cancelOrd} /> : null}
+                {tabOn === "history" ? <History trades={history} symbol={symbol} eaVersion={state.account?.ea_version ?? null} eaOk={eaOk} online={online} onOpen={openTrade} open={focus?.deal ?? null}
+                  marks={histMarks} onMarks={(on) => { setHistMarks(on); save("jt.histMarks", on); }} /> : null}
                 {tabOn === "activity" ? <Activity commands={commands} events={state.events ?? []} symbols={symbols} /> : null}
                 {tabOn === "alerts" ? <AlertsPanel api={api} data={alertsPoll.data} symbol={symbol} sym={sym} canAdd={!!sym?.live && sym.bid != null} onChanged={refreshAlerts} onPick={pick} seed={seed} /> : null}
                 {tabOn === "scanner" ? <Scanner scan={scan} count={watch.length} onTf={(t) => setScan((s) => ({ ...s, tf: t }))} onScan={startScan} onOpen={openHit} open={shown} /> : null}

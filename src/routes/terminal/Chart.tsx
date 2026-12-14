@@ -1,4 +1,5 @@
-// The chart: broker candles, indicators, a detected pattern, and price lines that can be dragged (stop, target, entry).
+// The chart: broker candles, indicators, a detected pattern, the trades taken on it, and price lines (stop, target,
+// entry) that can be dragged where the trade allows it.
 // Built on TradingView Lightweight Charts (Apache-2.0); its attribution mark stays visible in the corner.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import {
@@ -7,7 +8,7 @@ import {
 } from "lightweight-charts";
 import type { Bar, Pattern } from "../../lib/terminal/types";
 import { atr, bollinger, closes, ema, macd, rsi } from "../../lib/terminal/indicators";
-import { fmtPrice } from "../../lib/terminal/math";
+import { barTimeOf, fmtPrice, focusRange, indexOfTime, timeOfIndex } from "../../lib/terminal/math";
 
 export type ChartLine = {
   id: string; price: number; tone: "entry" | "sl" | "tp" | "ghost" | "alert";
@@ -17,6 +18,17 @@ export type ChartLine = {
   note?: string;
   draggable?: boolean;
 };
+/** A trade drawn on the candles: an arrow where it opened and, once it is closed, a mark where it closed with a dashed
+ *  line between the two. Times are bar times in seconds; a trade older than the loaded candles is left out. */
+export type ChartTrade = {
+  id: string; side: "buy" | "sell"; openT: number | null; openP: number;
+  closeT?: number | null; closeP?: number | null;
+  /** next to the close mark, e.g. "+12.5 pips" */
+  text?: string;
+  tone?: "up" | "down" | "flat";
+};
+/** A stretch of time to bring into view. `n` changes when the same stretch is asked for again. */
+export type ChartFocus = { from: number; to: number; n: number };
 export const INDICATORS = [
   { key: "ema20", label: "EMA 20", pane: false }, { key: "ema50", label: "EMA 50", pane: false }, { key: "ema200", label: "EMA 200", pane: false },
   { key: "bb", label: "Bollinger", pane: false }, { key: "rsi", label: "RSI 14", pane: true }, { key: "macd", label: "MACD", pane: true }, { key: "atr", label: "ATR 14", pane: true },
@@ -41,27 +53,7 @@ export type ChartView = {
   screenshot(): HTMLCanvasElement | null;
 };
 
-/** Where a time sits among the bars, as a bar index that can be fractional or lie past either end. */
-export function indexOfTime(bars: readonly Bar[], t: number): number {
-  const n = bars.length;
-  if (!n) return 0;
-  if (n === 1) return (t - bars[0].t) / 60;
-  if (t <= bars[0].t) return (t - bars[0].t) / Math.max(1, bars[1].t - bars[0].t);
-  if (t >= bars[n - 1].t) return n - 1 + (t - bars[n - 1].t) / Math.max(1, bars[n - 1].t - bars[n - 2].t);
-  let lo = 0, hi = n - 1;
-  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (bars[mid].t <= t) lo = mid; else hi = mid; }
-  return lo + (t - bars[lo].t) / Math.max(1, bars[hi].t - bars[lo].t);
-}
-/** The inverse of indexOfTime. */
-export function timeOfIndex(bars: readonly Bar[], i: number): number {
-  const n = bars.length;
-  if (!n) return 0;
-  if (n === 1) return bars[0].t + i * 60;
-  if (i <= 0) return bars[0].t + i * Math.max(1, bars[1].t - bars[0].t);
-  if (i >= n - 1) return bars[n - 1].t + (i - (n - 1)) * Math.max(1, bars[n - 1].t - bars[n - 2].t);
-  const lo = Math.floor(i);
-  return bars[lo].t + (i - lo) * (bars[lo + 1].t - bars[lo].t);
-}
+export { barTimeOf, focusRange, indexOfTime, timeOfIndex };
 const T = (t: number) => t as UTCTimestamp;
 const linePoints = (bars: Bar[], values: (number | null)[]) => {
   const out: { time: UTCTimestamp; value: number }[] = [];
@@ -79,22 +71,45 @@ type Props = {
   view?: RefObject<ChartView | null>;
   /** show exactly this stretch of bars instead of the newest ones (a picture of what another chart has on screen) */
   range?: { from: number; to: number } | null;
+  /** bring this stretch into view: when it is asked for, and again when the candles it belongs to arrive */
+  focus?: ChartFocus | null;
+  /** open and closed trades to mark on the candles */
+  trades?: ChartTrade[];
   /** 1 on screen. A picture for sharing is drawn bigger (2 or 3): text, candles and lines grow together. */
   scale?: number;
   /** layers on top of the chart (the drawing canvas) */
   children?: ReactNode;
 };
 
-export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, message, view, range, scale = 1, children }: Props) {
+const NO_TRADES: ChartTrade[] = [];
+const HS_LABEL = ["Shoulder", "", "Head", "", "Shoulder"];
+
+export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, message, view, range, focus, trades = NO_TRADES, scale = 1, children }: Props) {
   const wide = (n: number) => Math.max(1, Math.min(4, Math.round(n * scale))) as 1 | 2 | 3 | 4;
   const box = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
   const candles = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const extra = useRef<ISeriesApi<"Line" | "Histogram">[]>([]);
   const patternSeries = useRef<ISeriesApi<"Line">[]>([]);
+  const tradeSeries = useRef<ISeriesApi<"Line">[]>([]);
   const markers = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+  // the marks on the candles come from two places (the pattern and the trades) and are set together, in time order
+  const marks = useRef<{ pattern: SeriesMarker<Time>[]; trades: SeriesMarker<Time>[] }>({ pattern: [], trades: [] });
+  const setMarks = () => {
+    const s = candles.current; if (!s) return;
+    const all = [...marks.current.pattern, ...marks.current.trades].sort((a, b) => (a.time as number) - (b.time as number));
+    if (markers.current) markers.current.setMarkers(all); else if (all.length) markers.current = createSeriesMarkers(s, all);
+  };
+  const focusRef = useRef(focus); focusRef.current = focus;
+  /** put the asked stretch on screen; false when there is none or these candles do not reach it */
+  const showFocus = (list: Bar[]) => {
+    const c = chart.current, f = focusRef.current, r = c && f ? focusRange(list, f.from, f.to) : null;
+    if (!c || !r) return false;
+    c.timeScale().setVisibleLogicalRange({ from: r.from as Logical, to: r.to as Logical });
+    return true;
+  };
   const priceLines = useRef(new Map<string, IPriceLine>());
-  const handles = useRef(new Map<string, HTMLButtonElement>());
+  const handles = useRef(new Map<string, HTMLElement>());
   const shown = useRef({ first: 0, last: 0, len: 0 });
   const legend = useRef<HTMLDivElement>(null);
   const barsRef = useRef(bars); barsRef.current = bars;
@@ -135,19 +150,30 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
     // keep the drag handles on their lines while the chart scrolls, zooms and ticks
     let raf = 0;
     const place = () => {
-      const h = box.current?.clientHeight ?? 0;
+      const h = box.current?.clientHeight ?? 0, on: { el: HTMLElement; y: number }[] = [];
       handles.current.forEach((el, id) => {
         const m = movingRef.current, line = linesRef.current.find((l) => l.id === id);
         const price = m && m.id === id ? m.price : line?.price;
         const y = price == null ? null : s.priceToCoordinate(price);
         if (y == null || y < 6 || y > h - 30) el.style.visibility = "hidden";
-        else { el.style.visibility = "visible"; el.style.transform = `translateY(${Math.round(y - 13)}px)`; }
+        else on.push({ el, y: Math.round(y - 13) });
       });
+      // labels of lines that sit close together stand side by side instead of on top of each other
+      on.sort((a, b) => a.y - b.y);
+      const put: { y: number; right: number }[] = [], room = c.timeScale().width() - 24;
+      for (const o of on) {
+        let x = 0;
+        const w = o.el.offsetWidth;
+        for (const q of put) if (o.y - q.y < 28 && q.right > x) x = q.right;
+        if (x + w > room) x = 0;   // no room beside it on a narrow chart: it goes on top, as close lines always did
+        put.push({ y: o.y, right: x + w + 6 });
+        o.el.style.visibility = "visible"; o.el.style.transform = `translate(${x}px, ${o.y}px)`;
+      }
       raf = requestAnimationFrame(place);
     };
     raf = requestAnimationFrame(place);
     const lines0 = priceLines.current, handles0 = handles.current;
-    return () => { cancelAnimationFrame(raf); if (view) view.current = null; c.remove(); chart.current = null; candles.current = null; extra.current = []; patternSeries.current = []; markers.current = null; lines0.clear(); handles0.clear(); shown.current = { first: 0, last: 0, len: 0 }; };
+    return () => { cancelAnimationFrame(raf); if (view) view.current = null; c.remove(); chart.current = null; candles.current = null; extra.current = []; patternSeries.current = []; tradeSeries.current = []; markers.current = null; lines0.clear(); handles0.clear(); shown.current = { first: 0, last: 0, len: 0 }; };
   }, []);
 
   const digitsRef = useRef(digits); digitsRef.current = digits;
@@ -165,10 +191,14 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
       s.update(row(bars[n - 1]));
     } else {
       s.setData(bars.map(row));
-      if (n) { if (range) chart.current?.timeScale().setVisibleLogicalRange({ from: range.from as Logical, to: range.to as Logical }); else chart.current?.timeScale().scrollToRealTime(); if (legend.current) { const l = bars[n - 1]; legend.current.textContent = `O ${l.o.toFixed(digits)}  H ${l.h.toFixed(digits)}  L ${l.l.toFixed(digits)}  C ${l.c.toFixed(digits)}`; } }
+      if (n) { if (range) chart.current?.timeScale().setVisibleLogicalRange({ from: range.from as Logical, to: range.to as Logical }); else if (!showFocus(bars)) chart.current?.timeScale().scrollToRealTime(); if (legend.current) { const l = bars[n - 1]; legend.current.textContent = `O ${l.o.toFixed(digits)}  H ${l.h.toFixed(digits)}  L ${l.l.toFixed(digits)}  C ${l.c.toFixed(digits)}`; } }
     }
     shown.current = { first: n ? bars[0].t : 0, last: n ? bars[n - 1].t : 0, len: n };
   }, [bars, digits]);
+
+  // a stretch asked for while its candles are already on the chart
+  const focusN = focus?.n;
+  useEffect(() => { if (focusN != null && !range) showFocus(barsRef.current); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [focusN]);
 
   // indicators: rebuilt when the choice changes, refreshed with the candles
   const indicatorKey = indicators.join(",");
@@ -208,30 +238,63 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [computed]);
 
-  // a detected pattern: its lines (run on to the latest bar) and its swing points
+  // what is drawn on the candles changes with the bars, not with every tick of the last one
+  const barsKey = bars.length ? `${bars[0].t}|${bars.length}` : "";
+
+  // a detected pattern: its outline through the swing points, its lines (run on to the latest bar) and its marks
   useEffect(() => {
     const c = chart.current, s = candles.current; if (!c || !s) return;
     for (const p of patternSeries.current) c.removeSeries(p);
-    patternSeries.current = [];
-    markers.current?.setMarkers([]);
-    if (!pattern || !bars.length) return;
-    const lastT = bars[bars.length - 1].t;
-    const stillThere = pattern.points.every((p) => bars.some((b) => b.t === p.t));
-    if (!stillThere) return;
-    for (const l of pattern.lines) {
-      const a = l.from, b = l.to; if (!(b.t > a.t)) continue;
-      const slope = (b.p - a.p) / (b.i - a.i), endIndex = bars.findIndex((x) => x.t === b.t), extraBars = endIndex < 0 ? 0 : bars.length - 1 - endIndex;
-      const data = [{ time: T(a.t), value: a.p }, { time: T(b.t), value: b.p }];
-      if (extraBars > 0 && lastT > b.t) data.push({ time: T(lastT), value: b.p + slope * extraBars });
-      const ls = c.addSeries(LineSeries, { color: "#f5f5f7", lineWidth: wide(2), lineStyle: l.role === "neckline" ? LineStyle.Dashed : LineStyle.Solid, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
-      ls.setData(data); patternSeries.current.push(ls);
+    patternSeries.current = []; marks.current.pattern = [];
+    const at = (t: number) => barTimeOf(bars, t);
+    if (pattern && bars.length && pattern.points.every((p) => at(p.t) != null)) {
+      const lastT = bars[bars.length - 1].t;
+      const add = (data: { time: UTCTimestamp; value: number }[], width: number, style: LineStyle, color: string) => {
+        const ls = c.addSeries(LineSeries, { color, lineWidth: wide(width), lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null });
+        ls.setData(data); patternSeries.current.push(ls);
+      };
+      // the outline: swing to swing, oldest first (two swings on one bar keep the later one)
+      const path: { time: UTCTimestamp; value: number }[] = [];
+      for (const p of pattern.points) { const t = T(at(p.t)!), prev = path[path.length - 1]; if (prev && prev.time === t) prev.value = p.p; else if (!prev || t > prev.time) path.push({ time: t, value: p.p }); }
+      if (path.length > 1) add(path, 2, LineStyle.Solid, "#f5f5f7");
+      for (const l of pattern.lines) {
+        const a = l.from, b = l.to, ta = at(a.t), tb = at(b.t); if (ta == null || tb == null || !(tb > ta)) continue;
+        const slope = (b.p - a.p) / (b.i - a.i), endIndex = bars.findIndex((x) => x.t === tb), extraBars = endIndex < 0 ? 0 : bars.length - 1 - endIndex;
+        const data = [{ time: T(ta), value: a.p }, { time: T(tb), value: b.p }];
+        if (extraBars > 0 && lastT > tb) data.push({ time: T(lastT), value: b.p + slope * extraBars });
+        add(data, 2, LineStyle.Dashed, "#e8c468");
+      }
+      const hs = pattern.kind === "head_shoulders" || pattern.kind === "inverse_head_shoulders";
+      marks.current.pattern = pattern.points.map((p, i) => {
+        const prev = pattern.points[i - 1], next = pattern.points[i + 1], high = (prev ? p.p > prev.p : next ? p.p > next.p : true);
+        return { time: T(at(p.t)!), position: high ? "aboveBar" : "belowBar", shape: "circle", color: "#f5f5f7", size: 1, text: hs && pattern.points.length === 5 ? HS_LABEL[i] || undefined : undefined } as SeriesMarker<Time>;
+      });
     }
-    const marks: SeriesMarker<Time>[] = pattern.points.map((p, i) => {
-      const prev = pattern.points[i - 1], next = pattern.points[i + 1], high = (prev ? p.p > prev.p : next ? p.p > next.p : true);
-      return { time: T(p.t), position: high ? "aboveBar" : "belowBar", shape: "circle", color: "#f5f5f7", size: 0.6 };
-    });
-    if (markers.current) markers.current.setMarkers(marks); else markers.current = createSeriesMarkers(s, marks);
-  }, [pattern, bars]);
+    setMarks();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pattern, barsKey]);
+
+  // trades: an arrow at the open, a square at the close, a dashed line between
+  const tradesKey = trades.map((t) => `${t.id}:${t.openT}:${t.openP}:${t.closeT ?? ""}:${t.closeP ?? ""}:${t.text ?? ""}`).join("|");
+  useEffect(() => {
+    const c = chart.current, s = candles.current; if (!c || !s) return;
+    for (const p of tradeSeries.current) c.removeSeries(p);
+    tradeSeries.current = []; marks.current.trades = [];
+    const tint = { up: C.up, down: C.down, flat: C.chrome } as const;
+    for (const t of trades.slice(-60)) {
+      const a = barTimeOf(bars, t.openT), z = t.closeP != null ? barTimeOf(bars, t.closeT) : null, color = tint[t.tone ?? "flat"];
+      if (a != null) marks.current.trades.push({ time: T(a), position: t.side === "buy" ? "atPriceBottom" : "atPriceTop", price: t.openP, shape: t.side === "buy" ? "arrowUp" : "arrowDown", color: t.side === "buy" ? C.up : C.down, size: 1 });
+      if (z != null && t.closeP != null) {
+        marks.current.trades.push({ time: T(z), position: "atPriceMiddle", price: t.closeP, shape: "square", color, size: 0.7, text: t.text });
+        if (a != null && z > a) {
+          const ls = c.addSeries(LineSeries, { color: `${color}b0`, lineWidth: wide(1), lineStyle: LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null });
+          ls.setData([{ time: T(a), value: t.openP }, { time: T(z), value: t.closeP }]); tradeSeries.current.push(ls);
+        }
+      }
+    }
+    setMarks();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tradesKey, barsKey]);
 
   // price lines (the handles are positioned by the frame loop above)
   useEffect(() => {
@@ -240,7 +303,7 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
     for (const l of lines) {
       seen.add(l.id);
       const price = moving && moving.id === l.id ? moving.price : l.price;
-      const opts = { price, color: toneColor[l.tone], lineWidth: wide(1), lineStyle: l.tone === "ghost" ? LineStyle.SparseDotted : l.tone === "entry" ? LineStyle.Solid : LineStyle.Dashed, axisLabelVisible: true, title: l.draggable ? "" : l.label };
+      const opts = { price, color: toneColor[l.tone], lineWidth: wide(1), lineStyle: l.tone === "ghost" ? LineStyle.SparseDotted : l.tone === "entry" ? LineStyle.Solid : LineStyle.Dashed, axisLabelVisible: true, title: l.draggable || scale === 1 ? "" : l.label };
       const have = priceLines.current.get(l.id);
       if (have) have.applyOptions(opts); else priceLines.current.set(l.id, s.createPriceLine(opts));
     }
@@ -271,18 +334,30 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
     <div className="relative h-full min-h-[150px] w-full overflow-hidden">
       <div ref={box} className="absolute inset-0" />
       <div ref={legend} aria-hidden className="pointer-events-none absolute left-3 top-2 z-[3] font-mono text-[11px] tabular text-muted" />
-      {lines.filter((l) => l.draggable).map((l) => {
+      {(scale === 1 ? lines : lines.filter((l) => l.draggable)).map((l) => {
         const price = moving && moving.id === l.id ? moving.price : l.price, active = moving?.id === l.id;
+        const text = (
+          <>
+            <span>{l.label}</span>
+            <span className="font-mono tabular text-text">{fmtPrice(price, digits)}</span>
+            {l.note && !active ? <span className="font-mono tabular text-muted">{l.note}</span> : null}
+          </>
+        );
+        const shape = "absolute left-3 top-0 flex h-[26px] select-none items-center gap-2 whitespace-nowrap rounded-md border bg-black/90 text-[12px]";
+        // a line that cannot be moved (the open price of a trade) still says what it is, but lets the pointer through
+        if (!l.draggable) return (
+          <div key={l.id} ref={(el) => { if (el) handles.current.set(l.id, el); else handles.current.delete(l.id); }}
+            style={{ visibility: "hidden", borderColor: l.tone === "ghost" ? C.border : toneColor[l.tone], color: toneColor[l.tone] }}
+            className={`${shape} pointer-events-none z-[3] px-2`}>{text}</div>
+        );
         return (
           <button key={l.id} type="button" ref={(el) => { if (el) handles.current.set(l.id, el); else handles.current.delete(l.id); }}
             onPointerDown={down(l)} onPointerMove={move} onPointerUp={up(l)} onPointerCancel={() => setMoving(null)} onKeyDown={keys(l)} onBlur={() => { if (movingRef.current?.id === l.id) setMoving(null); }}
             aria-label={`${l.label} at ${fmtPrice(price, digits)}. Drag, or use the arrow keys and Enter, to move it.`}
             style={{ visibility: "hidden", borderColor: toneColor[l.tone], color: toneColor[l.tone], touchAction: "none" }}
-            className={`focus-ring absolute left-3 top-0 z-[4] flex h-[26px] cursor-ns-resize select-none items-center gap-2 rounded-md border bg-black/90 pl-1.5 pr-2 text-[12px] ${active ? "ring-1 ring-current" : ""}`}>
+            className={`focus-ring ${shape} z-[4] cursor-ns-resize pl-1.5 pr-2 ${active ? "ring-1 ring-current" : ""}`}>
             <svg width="8" height="12" viewBox="0 0 8 12" aria-hidden fill="currentColor"><circle cx="2" cy="2" r="1.1" /><circle cx="6" cy="2" r="1.1" /><circle cx="2" cy="6" r="1.1" /><circle cx="6" cy="6" r="1.1" /><circle cx="2" cy="10" r="1.1" /><circle cx="6" cy="10" r="1.1" /></svg>
-            <span>{l.label}</span>
-            <span className="font-mono tabular text-text">{fmtPrice(price, digits)}</span>
-            {l.note && !active ? <span className="font-mono tabular text-muted">{l.note}</span> : null}
+            {text}
           </button>
         );
       })}

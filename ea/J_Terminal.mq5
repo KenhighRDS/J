@@ -7,7 +7,9 @@
 //|      and candles J asked for;                                    |
 //|   2. runs the orders J hands it (each one once, never late) and  |
 //|      reports what the broker answered;                           |
-//|   3. trails the stop of open trades with the gold EA's ATR rule. |
+//|   3. trails the stop of open trades with the gold EA's ATR rule; |
+//|   4. sends J the closed trades it does not have yet (prices and  |
+//|      times only), so the history shows on the J chart.           |
 //|                                                                  |
 //| Setup: attach to ONE chart (any symbol), paste the connection    |
 //| code from J (Terminal > Link MT5) into "InpLink", allow          |
@@ -19,12 +21,14 @@
 //| here again; a stop is only ever tightened.                       |
 //+------------------------------------------------------------------+
 #property copyright "J"
-#property version   "1.11"
+#property version   "1.12"
 #property description "J Terminal link: prices and trades between this MT5 and the J web terminal."
 
 #include <Trade/Trade.mqh>
 
-#define JT_VERSION "1.11"
+#define JT_VERSION "1.12"
+#define JT_HIST_BATCH 40                   // closed trades sent to J per call
+#define JT_HIST_DAYS  365                  // how far back the first upload of the trade history goes
 
 input string InpLink           = "";       // Connection code from J (Terminal > Link MT5)
 input int    InpSlippagePoints = 30;       // Max slippage for market orders, in points
@@ -67,6 +71,11 @@ ulong  g_nextMw = 0;
 string g_res[];                            // command results not yet delivered
 string g_ev[];                             // events not yet delivered
 string g_doneIds[];                        // commands already run (never run one twice)
+
+// ---- trade history ----
+long   g_histFrom = -1;                    // J holds the closed trades up to this close time (ms); -1: J has not said yet
+long   g_histSkipTo = 0;                   // trades up to here were already sent in this run, or could not be read
+bool   g_histDirty = true;                 // a trade may have closed since the last upload
 
 // ---- trailing ----
 string g_atrSym[]; int g_atrHandle[];
@@ -658,6 +667,106 @@ string BarsJson(string sym, string tf, int count, bool full, bool &ok)
    return out + "]}";
   }
 
+// One closed trade, read from its closing deal.
+struct JtClosed
+  {
+   ulong  deal;
+   long   pos;
+   string sym;
+   bool   closedByBuy;                     // the closing deal bought: the trade was a sell
+   double vol, price, sl, tp;
+   long   time, msc, magic;
+   int    reason;
+   string comment;
+  };
+
+// Closed trades newer than what J holds, oldest first, at most JT_HIST_BATCH a call. Trades closed in the same
+// millisecond always travel together, so the point J resumes from never falls between two of them.
+// count: trades written. more: there are further ones. failed: MT5 could not give its history, try again.
+// upTo: the close time (ms) of the last deal looked at, written or not; 0 when there was none.
+string HistoryJson(int &count, bool &more, bool &failed, long &upTo)
+  {
+   count = 0; more = false; failed = false; upTo = 0;
+   long cursor = (g_histFrom > g_histSkipTo) ? g_histFrom : g_histSkipTo;
+   datetime now = TimeTradeServer();
+   long fromSec = (long)now - (long)JT_HIST_DAYS * 86400;
+   if(cursor / 1000 > fromSec) fromSec = cursor / 1000;
+   if(!HistorySelect((datetime)fromSec, now + 86400)) { failed = true; return "[]"; }
+
+   // first the closing deals, while the whole stretch is selected
+   JtClosed list[];
+   int total = HistoryDealsTotal(), n = 0;
+   long lastMsc = 0;
+   for(int i = 0; i < total; i++)
+     {
+      ulong d = HistoryDealGetTicket(i);
+      if(d == 0) continue;
+      long msc = HistoryDealGetInteger(d, DEAL_TIME_MSC);
+      if(msc <= cursor) continue;
+      ENUM_DEAL_TYPE dt = (ENUM_DEAL_TYPE)HistoryDealGetInteger(d, DEAL_TYPE);
+      if(dt != DEAL_TYPE_BUY && dt != DEAL_TYPE_SELL) continue;      // deposits and the like are not trades
+      ENUM_DEAL_ENTRY de = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(d, DEAL_ENTRY);
+      if(de != DEAL_ENTRY_OUT && de != DEAL_ENTRY_OUT_BY && de != DEAL_ENTRY_INOUT) continue;
+      if(n >= JT_HIST_BATCH && (msc != lastMsc || n >= JT_HIST_BATCH * 3)) { more = true; break; }
+      ArrayResize(list, n + 1);
+      list[n].deal = d;
+      list[n].pos = HistoryDealGetInteger(d, DEAL_POSITION_ID);
+      list[n].sym = HistoryDealGetString(d, DEAL_SYMBOL);
+      list[n].closedByBuy = (dt == DEAL_TYPE_BUY);
+      list[n].vol = HistoryDealGetDouble(d, DEAL_VOLUME);
+      list[n].price = HistoryDealGetDouble(d, DEAL_PRICE);
+      list[n].sl = HistoryDealGetDouble(d, DEAL_SL);
+      list[n].tp = HistoryDealGetDouble(d, DEAL_TP);
+      list[n].time = HistoryDealGetInteger(d, DEAL_TIME);
+      list[n].msc = msc;
+      list[n].magic = HistoryDealGetInteger(d, DEAL_MAGIC);
+      list[n].reason = (int)HistoryDealGetInteger(d, DEAL_REASON);
+      list[n].comment = HistoryDealGetString(d, DEAL_COMMENT);
+      lastMsc = msc; n++;
+     }
+
+   // then each trade's opening, from the deals of its own position
+   string out = "[";
+   for(int k = 0; k < n; k++)
+     {
+      double openSum = 0.0, openVol = 0.0;
+      long openTime = 0;
+      if(list[k].pos > 0 && HistorySelectByPosition(list[k].pos))
+        {
+         int m = HistoryDealsTotal();
+         for(int j = 0; j < m; j++)
+           {
+            ulong x = HistoryDealGetTicket(j);
+            if(x == 0 || x == list[k].deal) continue;
+            ENUM_DEAL_ENTRY xe = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(x, DEAL_ENTRY);
+            if(xe != DEAL_ENTRY_IN && xe != DEAL_ENTRY_INOUT) continue;
+            if(HistoryDealGetInteger(x, DEAL_TIME_MSC) > list[k].msc) continue;
+            double xv = HistoryDealGetDouble(x, DEAL_VOLUME);
+            if(openTime == 0) openTime = HistoryDealGetInteger(x, DEAL_TIME);
+            openSum += HistoryDealGetDouble(x, DEAL_PRICE) * xv; openVol += xv;
+           }
+        }
+      if(openVol <= 0.0 || list[k].vol <= 0.0 || list[k].price <= 0.0) continue;   // opened before MT5's history starts: nothing true to say
+      int dg = (int)SymbolInfoInteger(list[k].sym, SYMBOL_DIGITS);
+      if(dg <= 0) dg = 5;
+      string why = "";
+      if(list[k].reason == DEAL_REASON_SL) why = "sl";
+      else if(list[k].reason == DEAL_REASON_TP) why = "tp";
+      else if(list[k].reason == DEAL_REASON_SO) why = "stopout";
+      else if(list[k].reason == DEAL_REASON_EXPERT) why = "expert";
+      else if(list[k].reason == DEAL_REASON_CLIENT || list[k].reason == DEAL_REASON_MOBILE || list[k].reason == DEAL_REASON_WEB) why = "manual";
+      if(count++ > 0) out += ",";
+      out += "{\"d\":" + IntegerToString((long)list[k].deal) + ",\"pos\":" + IntegerToString(list[k].pos) + ",\"s\":" + JtStr(list[k].sym)
+             + ",\"sd\":" + (list[k].closedByBuy ? "\"sell\"" : "\"buy\"") + ",\"v\":" + JtNum(list[k].vol, 8)
+             + ",\"o\":" + JtNum(openSum / openVol, dg) + ",\"c\":" + JtNum(list[k].price, dg)
+             + ",\"ot\":" + IntegerToString(openTime) + ",\"ct\":" + IntegerToString(list[k].time) + ",\"cm\":" + IntegerToString(list[k].msc)
+             + ",\"sl\":" + JtNum(list[k].sl, dg) + ",\"tp\":" + JtNum(list[k].tp, dg) + ",\"r\":" + JtStr(why)
+             + ",\"m\":" + IntegerToString(list[k].magic) + ",\"cmt\":" + JtStr(list[k].comment) + ",\"dg\":" + IntegerToString(dg) + "}";
+     }
+   upTo = lastMsc;
+   return out + "]";
+  }
+
 string AllBarsJson(bool &heavy)
   {
    heavy = false;
@@ -713,6 +822,15 @@ void Sync()
    if(sendSpecs && ArraySize(g_watch) > 0)  p += ",\"sym\":" + SpecsJson();
    if(sendMw)                               p += ",\"mw\":" + MarketWatchJson();
    if(ArraySize(g_focusSym) > 0 || ArraySize(g_reqSym) > 0) p += ",\"bars\":" + AllBarsJson(heavy);
+   bool histMore = false;
+   long histUpTo = 0;
+   if(g_histFrom >= 0 && g_histDirty)                                // J said where its history ends, and there may be more
+     {
+      int nHist = 0; bool histFailed = false;
+      string h = HistoryJson(nHist, histMore, histFailed, histUpTo);
+      if(nHist > 0) { p += ",\"hist\":" + h; if(nHist > 10) heavy = true; }
+      g_histDirty = histMore || histFailed;
+     }
    if(nRes > 0) { p += ",\"res\":["; for(int i = 0; i < nRes; i++) { if(i > 0) p += ","; p += g_res[i]; } p += "]"; }
    if(nEv > 0)  { p += ",\"ev\":[";  for(int i = 0; i < nEv; i++)  { if(i > 0) p += ","; p += g_ev[i]; }  p += "]"; }
    p += "}";
@@ -731,6 +849,7 @@ void Sync()
    if(code != 200)
      {
       g_linkOk = false; g_fail++;
+      g_histDirty = true;                                             // whatever history went with this call did not arrive
       if(code == -1 && err == 4014)
         {
          g_status = "WebRequest is not allowed for the J address";
@@ -770,6 +889,7 @@ void Sync()
    JtDropFirst(g_ev, nEv);
    if(sendSpecs) g_watchSig = sig;
    if(sendMw)    g_nextMw = GetTickCount64() + 300000;
+   if(histUpTo > g_histSkipTo) g_histSkipTo = histUpTo;              // that stretch of history is done with: never the same batch twice
    g_linkOk = true; g_fail = 0; g_lastOk = GetTickCount64();
    g_status = "linked";
 
@@ -802,6 +922,12 @@ void Sync()
       else if(f[0] == "f" && nf >= 3) { JtPush(g_focusSym, f[1]); JtPush(g_focusTf, f[2]); }
       else if(f[0] == "b" && nf >= 4) { JtPush(g_reqSym, f[1]); JtPush(g_reqTf, f[2]); JtPushI(g_reqCount, (int)StringToInteger(f[3])); }
       else if(f[0] == "c")            JtPush(cmds, recs[i]);
+      else if(f[0] == "h" && nf >= 2)                                 // where J's trade history ends
+        {
+         long hf = StringToInteger(f[1]);
+         if(hf < g_histFrom) { g_histDirty = true; g_histSkipTo = 0; }   // J holds less than before (another account, or cleared)
+         g_histFrom = hf;
+        }
      }
    if(!gotWatch) ArrayResize(g_watch, 0);
 
@@ -816,6 +942,7 @@ void Sync()
 
    if(ArraySize(g_res) > 0)         g_nextSync = GetTickCount64();            // a result goes back at once
    else if(ArraySize(g_reqSym) > 0) g_nextSync = GetTickCount64() + 200;      // candles are waiting: next one shortly
+   else if(histMore)                g_nextSync = GetTickCount64() + 400;      // more trade history to send
    else                             g_nextSync = started + (ulong)g_pollMs;
    if(elapsed > 2000 && g_watching) Print("J Terminal: slow call to J (", (string)elapsed, " ms)");
   }
@@ -858,6 +985,7 @@ int OnInit()
    trade.SetAsyncMode(false);
    trade.LogLevel(LOG_LEVEL_ERRORS);
    LoadCfg();
+   g_histFrom = -1; g_histSkipTo = 0; g_histDirty = true;
    g_ready = true;
    EventSetMillisecondTimer(250);
    Print("J Terminal ", JT_VERSION, " started on account ", IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)), ". Allow WebRequest for: ", parts[0]);
@@ -882,6 +1010,7 @@ void OnTimer()
 // a fill, a close or a changed stop: tell J now rather than at the next beat
 void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest &request, const MqlTradeResult &result)
   {
+   if(trans.type == TRADE_TRANSACTION_DEAL_ADD) g_histDirty = true;   // a trade may have closed: its history goes to J
    if(g_ready && g_linkOk && g_watching) g_nextSync = 0;
   }
 

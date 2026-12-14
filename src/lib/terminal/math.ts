@@ -15,6 +15,13 @@ export type PendingOrder = {
   ticket: number; symbol: string; type: string; volume: number; price: number; sl: number | null; tp: number | null;
   magic: number | null; comment: string | null; placed_at: number | null;
 };
+/** A closed trade as MT5 reported it: prices and times, no money. Times are seconds on the broker's clock, like the candles.
+ *  A position closed in parts gives one row per part (`deal` is the ticket of the closing deal). */
+export type ClosedTrade = {
+  deal: number; position_id: number | null; symbol: string; side: "buy" | "sell"; volume: number; price_open: number; price_close: number;
+  opened_at: number | null; closed_at: number; closed_msc: number; sl: number | null; tp: number | null;
+  reason: "sl" | "tp" | "stopout" | "expert" | "manual" | null; magic: number | null; comment: string | null; digits: number | null;
+};
 export type CommandStatus = "queued" | "sent" | "done" | "rejected" | "expired";
 export type Command = {
   id: string; kind: "market" | "pending" | "modify" | "close" | "cancel"; symbol: string | null; side: "buy" | "sell" | null;
@@ -209,3 +216,80 @@ export function mergeTail(bars: Bar[], tail: Bar[]): Bar[] {
 export const fmtPrice = (v: number | null | undefined, digits: number | null | undefined) => (v == null ? "" : v.toFixed(digits ?? 5));
 /** "+12.5 pips", "-3.0 pips". The page shows results and distances in pips, never in money. */
 export const fmtPips = (v: number | null | undefined) => (v == null ? "" : `${v > 0 ? "+" : v < 0 ? "-" : ""}${Math.abs(v).toFixed(1)} pips`);
+
+/** The result of a closed trade in pips, to one decimal: from its open price to its close price. */
+export const closedPips = (t: ClosedTrade): number | null =>
+  pipsFor({ s: t.symbol, digits: t.digits ?? 5 }, t.side === "buy" ? t.price_close - t.price_open : t.price_open - t.price_close);
+
+/** Why a trade closed, in a few words. The magic number tells a close sent from J from one by another EA. */
+export function closeReason(t: Pick<ClosedTrade, "reason" | "magic">, jMagic = 770077): string {
+  switch (t.reason) {
+    case "sl": return "Stop hit";
+    case "tp": return "Target hit";
+    case "stopout": return "Stop out";
+    case "manual": return "Closed in MT5";
+    case "expert": return t.magic === jMagic ? "Closed from J" : "Closed by an EA";
+    default: return "Closed";
+  }
+}
+
+/** Count and sum of a list of closed trades, in pips. A trade at exactly zero is neither a win nor a loss. */
+export function historyTotals(list: readonly ClosedTrade[]): { trades: number; wins: number; losses: number; pips: number } {
+  let wins = 0, losses = 0, pips = 0;
+  for (const t of list) { const v = closedPips(t) ?? 0; pips += v; if (v > 0) wins++; else if (v < 0) losses++; }
+  return { trades: list.length, wins, losses, pips: Math.round(pips * 10) / 10 };
+}
+
+/** Is version `have` ("1.12") at least `need`? Compared part by part as numbers; an unknown version is not. */
+export function versionAtLeast(have: string | null | undefined, need: string): boolean {
+  if (!have || !/^\d+(\.\d+)*$/.test(have)) return false;
+  const a = have.split(".").map(Number), b = need.split(".").map(Number);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) { const x = a[i] ?? 0, y = b[i] ?? 0; if (x !== y) return x > y; }
+  return true;
+}
+
+/** A broker time (seconds, already on the broker's clock) as "14 Dec 16:49". Never shifted to the reader's time zone:
+ *  it has to match the time axis of the chart and what MT5 shows. */
+export function fmtBrokerTime(t: number | null | undefined): string {
+  if (t == null || !Number.isFinite(t) || t <= 0) return "";
+  const d = new Date(t * 1000), two = (n: number) => String(n).padStart(2, "0");
+  return `${d.getUTCDate()} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getUTCMonth()]} ${two(d.getUTCHours())}:${two(d.getUTCMinutes())}`;
+}
+
+// ---- where a moment sits among the candles ----
+
+/** Where a time sits among the bars, as a bar index that can be fractional or lie past either end. */
+export function indexOfTime(bars: readonly Bar[], t: number): number {
+  const n = bars.length;
+  if (!n) return 0;
+  if (n === 1) return (t - bars[0].t) / 60;
+  if (t <= bars[0].t) return (t - bars[0].t) / Math.max(1, bars[1].t - bars[0].t);
+  if (t >= bars[n - 1].t) return n - 1 + (t - bars[n - 1].t) / Math.max(1, bars[n - 1].t - bars[n - 2].t);
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (bars[mid].t <= t) lo = mid; else hi = mid; }
+  return lo + (t - bars[lo].t) / Math.max(1, bars[hi].t - bars[lo].t);
+}
+/** The inverse of indexOfTime. */
+export function timeOfIndex(bars: readonly Bar[], i: number): number {
+  const n = bars.length;
+  if (!n) return 0;
+  if (n === 1) return bars[0].t + i * 60;
+  if (i <= 0) return bars[0].t + i * Math.max(1, bars[1].t - bars[0].t);
+  if (i >= n - 1) return bars[n - 1].t + (i - (n - 1)) * Math.max(1, bars[n - 1].t - bars[n - 2].t);
+  const lo = Math.floor(i);
+  return bars[lo].t + (i - lo) * (bars[lo + 1].t - bars[lo].t);
+}
+
+/** The open time of the bar a moment falls in; null when it is older than the first bar. A moment after the last bar belongs to it. */
+export function barTimeOf(bars: readonly Bar[], t: number | null | undefined): number | null {
+  if (t == null || !bars.length || !Number.isFinite(t) || t < bars[0].t) return null;
+  return bars[Math.min(bars.length - 1, Math.max(0, Math.floor(indexOfTime(bars, t) + 1e-9)))].t;
+}
+/** The bars to show so that a stretch of time is in view with room around it: the newest bar stays in sight when the
+ *  stretch ends near it. Null when the stretch lies before the first bar. */
+export function focusRange(bars: readonly Bar[], from: number, to: number): { from: number; to: number } | null {
+  if (!bars.length || to < bars[0].t) return null;
+  const a = Math.max(0, indexOfTime(bars, from)), b = Math.max(a, indexOfTime(bars, to)), last = bars.length - 1;
+  const span = Math.max(b - a, 12), pad = Math.max(10, span * 0.4);
+  return { from: a - pad, to: last - b <= Math.max(60, span) ? last + 8 : b + pad };
+}

@@ -72,7 +72,7 @@ export default function PreviewDraw() {
           <div className="flex gap-0.5" role="group" aria-label="Timeframe">
             {(["M15", "H1"] as const).map((t) => <button key={t} type="button" aria-pressed={tf === t} onClick={() => setTf(t)} className={`focus-ring h-8 rounded-[9px] px-2 text-[13px] ${tf === t ? "bg-surface-2 text-text" : "text-muted hover:text-text"}`}>{t}</button>)}
           </div>
-          <DrawTools tool={tool} onTool={setTool} color={color} onColor={setColor} count={items.length} onUndo={() => setItems((l) => l.slice(0, -1))} onClear={() => setItems([])} />
+          <DrawTools tool={tool} onTool={setTool} color={color} onColor={setColor} count={items.length} canUndo={items.length > 0} onUndo={() => setItems((l) => l.slice(0, -1))} onClear={() => setItems([])} />
           <button type="button" onClick={() => setSharing(true)} className="focus-ring ml-auto h-8 rounded-[9px] border border-border px-2.5 text-[13px] text-text hover:bg-surface-2">Share</button>
         </header>
         <div className="min-h-0 flex-1">

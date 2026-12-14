@@ -14,4 +14,4 @@ for f in migrations/*.sql; do
   echo "  applying $(basename "$f")"
   psql -v ON_ERROR_STOP=1 -q -d "$DB" -f "$f" >/dev/null
 done
-psql -v ON_ERROR_STOP=1 -tA -d "$DB" -f tests/assertions.sql 2>&1 | grep -v "^NOTICE" | tail -1
+psql -v ON_ERROR_STOP=1 -tA -d "$DB" -f tests/assertions.sql 2>&1 | grep -v "^NOTICE" | tail -3

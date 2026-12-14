@@ -83,14 +83,16 @@ export function hit(d: Drawing, toXY: ToXY, x: number, y: number, tol: number, w
 
 /** Draws every item, clipped to 0,0,w,h (the plot, so nothing lands on the price scale). `scale` multiplies the line
  *  width (2px at 1) and the text size (13px at 1). The canvas is not cleared and the context comes back as it was.
- *  `hot` is the id of an item to mark (the one the eraser is over). */
-export function paint(ctx: CanvasRenderingContext2D, items: readonly Drawing[], toXY: ToXY, o: { scale: number; w: number; h: number; hot?: string | null }): void {
+ *  `hot` is the id of an item to mark in red (the one the eraser is over), `over` the one the pointer rests on, and
+ *  `sel` the selected one: it gets its grips, or a frame when it has none. */
+export function paint(ctx: CanvasRenderingContext2D, items: readonly Drawing[], toXY: ToXY, o: { scale: number; w: number; h: number; hot?: string | null; over?: string | null; sel?: string | null }): void {
   const s = o.scale > 0 ? o.scale : 1, lw = LINE * s, size = TEXT * s;
   ctx.save();
   ctx.beginPath(); ctx.rect(0, 0, o.w, o.h); ctx.clip();
   ctx.lineJoin = "round"; ctx.lineCap = "round";
   ctx.font = `500 ${size}px "Inter Variable", system-ui, sans-serif`;
   ctx.textBaseline = "middle"; ctx.textAlign = "left";
+  const glow = (d: Drawing) => (o.over != null && o.over === d.id) || (o.sel != null && o.sel === d.id);
   for (const d of items) {
     const q = place(d, toXY);
     if (!q) continue;
@@ -127,9 +129,68 @@ export function paint(ctx: CanvasRenderingContext2D, items: readonly Drawing[], 
     }
     if (d.k === "rect") { ctx.globalAlpha = 0.08; ctx.fillStyle = d.c; ctx.fill(); ctx.globalAlpha = 1; }
     if (hot) { ctx.lineWidth = lw + 6 * s; ctx.strokeStyle = "rgba(229,72,77,0.5)"; ctx.stroke(); }
+    else if (glow(d)) { ctx.lineWidth = lw + 6 * s; ctx.strokeStyle = "rgba(245,245,247,0.16)"; ctx.stroke(); }
     ctx.lineWidth = lw; ctx.strokeStyle = d.c; ctx.stroke();
   }
+  // the selected drawing: grips where it can be reshaped, a dashed frame where it can only be moved
+  const picked = o.sel != null ? items.find((d) => d.id === o.sel) : undefined, q = picked ? place(picked, toXY) : null;
+  if (picked && q) {
+    const g = grips(picked, toXY, o.w);
+    if (g.length) {
+      for (const p of g) { ctx.beginPath(); ctx.arc(p.x, p.y, 4.5 * s, 0, Math.PI * 2); ctx.fillStyle = "#000"; ctx.fill(); ctx.lineWidth = 1.5 * s; ctx.strokeStyle = picked.c; ctx.stroke(); }
+    } else {
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const p of q) { if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y; }
+      if (picked.k === "text") { x1 = x0 + textWidth(picked.text ?? "", size); y0 -= size * 0.65; y1 += size * 0.65; }
+      const pad = 6 * s;
+      ctx.setLineDash([4 * s, 3 * s]); ctx.lineWidth = s; ctx.strokeStyle = "rgba(245,245,247,0.55)";
+      ctx.strokeRect(x0 - pad, y0 - pad, x1 - x0 + 2 * pad, y1 - y0 + 2 * pad);
+      ctx.setLineDash([]);
+    }
+  }
   ctx.restore();
+}
+
+/** Where a drawing can be taken to reshape it, on screen: both ends of a line, the four corners of a box (the two
+ *  stored ones first), the middle of a level. A pen stroke and a text have none: they are moved as a whole. */
+export function grips(d: Drawing, toXY: ToXY, width: number): XY[] {
+  const q = place(d, toXY);
+  if (!q) return [];
+  if (d.k === "line") return [q[0], q[1]];
+  if (d.k === "rect") return [q[0], q[1], { x: q[1].x, y: q[0].y }, { x: q[0].x, y: q[1].y }];
+  if (d.k === "hline") return [{ x: width / 2, y: q[0].y }];
+  return [];
+}
+
+/** The grip under (x,y), as its index in grips(), or -1. */
+export function gripAt(d: Drawing, toXY: ToXY, x: number, y: number, tol: number, width: number): number {
+  const g = grips(d, toXY, width);
+  for (let i = 0; i < g.length; i++) if (Math.hypot(x - g[i].x, y - g[i].y) <= tol) return i;
+  return -1;
+}
+
+/** The drawing with grip `i` taken to `to`. The other end of a line and the opposite corner of a box stay put. */
+export function reshape(d: Drawing, i: number, to: Pt): Drawing {
+  const a = d.pts[0], b = d.pts[1];
+  if (d.k === "hline") return { ...d, pts: [{ t: a.t, p: to.p }] };
+  if (d.k === "line" && b) return { ...d, pts: i === 0 ? [to, b] : [a, to] };
+  if (d.k === "rect" && b) {
+    if (i === 0) return { ...d, pts: [to, b] };
+    if (i === 1) return { ...d, pts: [a, to] };
+    if (i === 2) return { ...d, pts: [{ t: a.t, p: to.p }, { t: to.t, p: b.p }] };   // the corner at b's time and a's price
+    return { ...d, pts: [{ t: to.t, p: a.p }, { t: b.t, p: to.p }] };                 // the corner at a's time and b's price
+  }
+  return d;
+}
+
+/** The drawing moved by (dx,dy) pixels. Done on screen and read back, so it keeps its shape as drawn whatever the
+ *  spacing of the bars under it. Null when the chart cannot place it. */
+export function shift(d: Drawing, toXY: ToXY, fromXY: (x: number, y: number) => Pt | null, dx: number, dy: number): Drawing | null {
+  const q = place(d, toXY);
+  if (!q) return null;
+  const pts: Pt[] = [];
+  for (const p of q) { const pt = fromXY(p.x + dx, p.y + dy); if (!pt || !Number.isFinite(pt.t) || !Number.isFinite(pt.p)) return null; pts.push(pt); }
+  return { ...d, pts };
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

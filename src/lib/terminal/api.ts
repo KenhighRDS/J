@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase, supabaseAnonKey, supabasePublishableKey, supabaseUrl } from "../supabase";
 import type { Bar } from "./types";
 import { tidy, type Drawing } from "./draw";
-import { isBusy, linkCode, toBars, type Command, type PendingOrder, type Position, type SymbolInfo } from "./math";
+import { isBusy, linkCode, toBars, type ClosedTrade, type Command, type PendingOrder, type Position, type SymbolInfo } from "./math";
 
 export const TIMEFRAMES = ["M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1"] as const;
 export type Tf = (typeof TIMEFRAMES)[number];
@@ -63,7 +63,11 @@ export const api = {
   alertRemove: (id: string) => rpc<null>("terminal_alert_remove", { p_id: id }),
   patternWatch: (tfs: string[], members: boolean) => rpc<null>("terminal_pattern_watch_set", { p_tfs: tfs, p_members: members }),
   notices: () => rpc<Notice[]>("terminal_notices_list"),
+  /** closed trades of the linked MT5 account, newest first; `before` (a close time in ms) asks for older ones */
+  history: (limit = 200, before: number | null = null) => rpc<ClosedTrade[]>("terminal_history", { p_limit: limit, p_before: before }),
 };
+/** The first EA version that uploads the trade history. */
+export const HISTORY_EA = "1.12";
 export type TerminalApi = typeof api;
 
 /** The line to paste into the EA. See `linkCode` for why the short key matters. */

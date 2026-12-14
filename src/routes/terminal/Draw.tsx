@@ -1,13 +1,19 @@
 // Writing on the chart: the layer that takes the pointer and paints the drawings, and the tools that pick what to draw.
+// With no tool in hand a drawing can be picked up: click it to select it, drag it to move it, drag a grip to reshape
+// it, Delete to remove it, click a text twice to change its words.
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import type { ChartView } from "./Chart";
-import { DRAW_COLORS, hit, paint, simplify, type DrawKind, type Drawing, type Pt, type Tool } from "../../lib/terminal/draw";
+import { DRAW_COLORS, gripAt, hit, paint, reshape, shift, simplify, type DrawKind, type Drawing, type Pt, type Tool } from "../../lib/terminal/draw";
 
 const MAX_ITEMS = 400, MAX_PEN = 2000, MAX_TEXT = 120;
 /** the text box: its border and padding put the first letter this far in, and its middle this far down */
 const BOX = { padX: 7, h: 26, w: 220 };
 
 type Press = { id: number; x: number; y: number; lx: number; ly: number; hot: string | null };
+/** a selected drawing held by the pointer: `grip` is the grip taken (-1: the whole drawing) */
+type Grab = { id: number; x: number; y: number; item: Drawing; grip: number; moved: boolean; touch: boolean };
+type Typing = { left: number; top: number; color: string; edit?: string; text?: string };
+const COLOR_NAME: Record<string, string> = { "#f5f5f7": "White", "#e8c468": "Amber", "#2fbf71": "Green", "#e5484d": "Red", "#6fa8ff": "Blue" };
 
 /** The drawings of one chart. Sits inside <Chart view={ref}>, above the candles and under the price handles. */
 export function DrawLayer({ view, items, onChange, tool, color, onToolDone }: {
@@ -19,9 +25,17 @@ export function DrawLayer({ view, items, onChange, tool, color, onToolDone }: {
   const press = useRef<Press | null>(null);
   const hot = useRef<string | null>(null);             // what the eraser is over
   const rev = useRef(0);                               // goes up whenever the draft or the marked item changed
-  const [typing, setTyping] = useState<{ left: number; top: number; color: string } | null>(null);
+  const [typing, setTyping] = useState<Typing | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const settled = useRef(false);                       // the text box was already saved or dropped
+  const [sel, setSel] = useState<string | null>(null); // the selected drawing
+  const selRef = useRef(sel); selRef.current = sel;
+  const over = useRef<string | null>(null);            // the drawing the mouse rests on
+  const grab = useRef<Grab | null>(null);
+  const edit = useRef<Drawing | null>(null);           // the held drawing as it is while it moves
+  const hidden = useRef<string | null>(null);          // the text whose words are being changed
+  const tap = useRef<{ id: string; at: number } | null>(null);
+  if (sel && (tool !== "none" || !items.some((i) => i.id === sel))) setSel(null);
 
   // paint: every frame is asked, but only a frame where something moved is drawn
   useEffect(() => {
@@ -39,7 +53,7 @@ export function DrawLayer({ view, items, onChange, tool, color, onToolDone }: {
         return;
       }
       const v = view.current, stamp = v ? v.stamp() : "", dpr = window.devicePixelRatio || 1;
-      const key = `${stamp}|${size.w}x${size.h}@${dpr}|${rev.current}`;
+      const key = `${stamp}|${size.w}x${size.h}@${dpr}|${rev.current}|${selRef.current}|${hidden.current}`;
       if (key === last && lastItems === list) return;
       last = key; lastItems = list;
       const W = Math.max(1, Math.round(size.w * dpr)), H = Math.max(1, Math.round(size.h * dpr));
@@ -49,7 +63,9 @@ export function DrawLayer({ view, items, onChange, tool, color, onToolDone }: {
       blank = true;
       if (!v || !stamp) return;
       const plot = v.plot();
-      paint(ctx, d ? [...list, d] : list, v.toXY, { scale: 1, w: plot.w, h: plot.h, hot: hot.current });
+      const held = edit.current, gone = hidden.current;
+      const all = held || gone ? list.flatMap((i) => (i.id === gone ? [] : [held && held.id === i.id ? held : i])) : list;
+      paint(ctx, d ? [...all, d] : all, v.toXY, { scale: 1, w: plot.w, h: plot.h, hot: hot.current, over: over.current, sel: selRef.current });
       blank = false;
     };
     raf = requestAnimationFrame(frame);
@@ -75,6 +91,109 @@ export function DrawLayer({ view, items, onChange, tool, color, onToolDone }: {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [tool]);
+
+  // ---- picking a drawing up (no tool in hand). The canvas lets the pointer through to the chart, so the press is
+  // caught on the way down to it: on a drawing it is kept here, anywhere else the chart gets it as before. ----
+  const openText = (d: Drawing) => {
+    const v = view.current, xy = v?.toXY(d.pts[0].t, d.pts[0].p);
+    if (!v || !xy) return;
+    const plot = v.plot(), w = Math.min(BOX.w, plot.w - 8);
+    settled.current = false; hidden.current = d.id;
+    setTyping({ left: Math.max(4, Math.min(plot.w - w - 4, xy.x - BOX.padX)), top: Math.max(4, Math.min(plot.h - BOX.h - 4, xy.y - BOX.h / 2)), color: d.c, edit: d.id, text: d.text ?? "" });
+  };
+  useEffect(() => {
+    const host = canvas.current?.parentElement;
+    if (tool !== "none" || !host) return;
+    const cursor = (c: string | null) => { if (c) host.dataset.drawCursor = c; else delete host.dataset.drawCursor; };
+    const hover = (id: string | null) => { if (over.current !== id) { over.current = id; rev.current++; } };
+    const blocked = (e: Event) => e.target instanceof Element && !!e.target.closest("button, input, [data-draw-bar]");
+    /** what is under the pointer: a grip of the selected drawing first, then the topmost drawing */
+    const find = (x: number, y: number, v: ChartView, tol: number) => {
+      const plot = v.plot();
+      if (x < 0 || y < 0 || x > plot.w || y > plot.h) return null;
+      const list = now.current.items, picked = selRef.current ? list.find((i) => i.id === selRef.current) : undefined;
+      const g = picked ? gripAt(picked, v.toXY, x, y, tol + 2, plot.w) : -1;
+      if (picked && g >= 0) return { item: picked, grip: g };
+      const id = under(x, y, v, tol), item = id ? list.find((i) => i.id === id) : undefined;
+      return item ? { item, grip: -1 } : null;
+    };
+    const release = () => {
+      const g = grab.current;
+      if (g && host.hasPointerCapture(g.id)) host.releasePointerCapture(g.id);
+      grab.current = null; edit.current = null; rev.current++; cursor(null);
+    };
+    const onDown = (e: globalThis.PointerEvent) => {
+      const v = view.current;
+      if (grab.current || blocked(e) || !v || !v.stamp() || (e.pointerType === "mouse" && e.button !== 0)) return;
+      const { x, y } = at(e), f = find(x, y, v, e.pointerType === "mouse" ? 7 : 14);
+      if (!f) { if (selRef.current) setSel(null); return; }   // empty chart: it scrolls as usual, and the selection goes
+      e.preventDefault(); e.stopPropagation();
+      host.setPointerCapture(e.pointerId);
+      grab.current = { id: e.pointerId, x, y, item: f.item, grip: f.grip, moved: false, touch: e.pointerType !== "mouse" };
+      hover(null); setSel(f.item.id); cursor("grabbing");
+    };
+    const onMove = (e: globalThis.PointerEvent) => {
+      const v = view.current, g = grab.current;
+      if (!g) {
+        if (e.pointerType !== "mouse") return;
+        const q = at(e), f = v && v.stamp() && !blocked(e) ? find(q.x, q.y, v, 7) : null;
+        hover(f && f.item.id !== selRef.current ? f.item.id : null);
+        cursor(!f ? null : f.item.k === "hline" ? "ns" : f.item.id === selRef.current && f.grip < 0 ? "move" : "pointer");
+        return;
+      }
+      if (e.pointerId !== g.id || !v) return;
+      e.preventDefault(); e.stopPropagation();
+      const q = at(e);
+      if (!g.moved && Math.hypot(q.x - g.x, q.y - g.y) < (g.touch ? 8 : 4)) return;
+      g.moved = true;
+      let next: Drawing | null = null;
+      if (g.grip >= 0) { const c = clamp(q.x, q.y, v), pt = v.fromXY(c.x, c.y); next = pt ? reshape(g.item, g.grip, pt) : null; }
+      else next = shift(g.item, v.toXY, v.fromXY, q.x - g.x, q.y - g.y);
+      if (next) { edit.current = next; rev.current++; }
+    };
+    const onUp = (e: globalThis.PointerEvent) => {
+      const g = grab.current;
+      if (!g || e.pointerId !== g.id) return;
+      e.stopPropagation();
+      const done = edit.current;
+      release();
+      if (g.moved) { tap.current = null; if (done) now.current.onChange(now.current.items.map((i) => (i.id === done.id ? done : i))); return; }
+      // a second click on the same text opens its words
+      const was = tap.current, at0 = Date.now();
+      tap.current = { id: g.item.id, at: at0 };
+      if (g.item.k === "text" && was && was.id === g.item.id && at0 - was.at < 500) { tap.current = null; openText(g.item); }
+    };
+    // the chart listens to mouse and touch events: while a drawing is held it must not also scroll
+    const hush = (e: Event) => { if (grab.current) { e.stopPropagation(); if (e.type.startsWith("touch") && e.cancelable) e.preventDefault(); } };
+    const leave = () => { if (!grab.current) { hover(null); cursor(null); } };
+    const outside = (e: Event) => { if (selRef.current && e.target instanceof Node && !host.contains(e.target)) setSel(null); };
+    const cap = { capture: true }, loud = { capture: true, passive: false };
+    host.addEventListener("pointerdown", onDown, cap); host.addEventListener("pointermove", onMove, cap);
+    host.addEventListener("pointerup", onUp, cap); host.addEventListener("pointercancel", release, cap); host.addEventListener("pointerleave", leave);
+    for (const t of ["mousedown", "touchstart", "touchmove"]) host.addEventListener(t, hush, loud);
+    document.addEventListener("pointerdown", outside, cap);
+    return () => {
+      host.removeEventListener("pointerdown", onDown, cap); host.removeEventListener("pointermove", onMove, cap);
+      host.removeEventListener("pointerup", onUp, cap); host.removeEventListener("pointercancel", release, cap); host.removeEventListener("pointerleave", leave);
+      for (const t of ["mousedown", "touchstart", "touchmove"]) host.removeEventListener(t, hush, loud);
+      document.removeEventListener("pointerdown", outside, cap);
+      release(); over.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tool, view]);
+
+  // keys for the selected drawing: Delete removes it, Escape lets it go
+  useEffect(() => {
+    if (!sel) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      const t = e.target;
+      if (e.defaultPrevented || (t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)))) return;
+      if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); now.current.onChange(now.current.items.filter((i) => i.id !== sel)); setSel(null); }
+      else if (e.key === "Escape" && !grab.current) { e.preventDefault(); setSel(null); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sel]);
 
   const at = (e: { clientX: number; clientY: number }) => { const r = canvas.current!.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
   const clamp = (x: number, y: number, v: ChartView) => { const p = v.plot(); return { x: Math.max(0, Math.min(p.w, x)), y: Math.max(0, Math.min(p.h, y)) }; };
@@ -161,18 +280,28 @@ export function DrawLayer({ view, items, onChange, tool, color, onToolDone }: {
     }
   };
 
-  if (typing && tool !== "text") setTyping(null);   // the tool was put down some other way: the box must not come back later
-  const box = tool === "text" ? typing : null;
-  useEffect(() => { if (box) input.current?.focus(); }, [box]);
+  // new words need the text tool in hand, changed words need no tool: anything else and the box must not come back later
+  const box = typing && (typing.edit ? tool === "none" && items.some((i) => i.id === typing.edit) : tool === "text") ? typing : null;
+  if (typing && !box) setTyping(null);
+  useEffect(() => { if (box) { input.current?.focus(); if (box.edit) input.current?.select(); } else if (hidden.current) hidden.current = null; }, [box]);
   /** the text box closes: with words in it they are saved where they stand, empty (or on Escape) nothing happens */
   const settle = (keep: boolean) => {
     if (settled.current || !box) return;
     settled.current = true;
     const text = keep ? (input.current?.value ?? "").trim().slice(0, MAX_TEXT) : "";
+    if (box.edit) {   // changed words stay where the text stands; emptied, the old words stay
+      const id = box.edit;
+      setTyping(null);
+      if (text && text !== box.text) now.current.onChange(now.current.items.map((i) => (i.id === id ? { ...i, text } : i)));
+      return;
+    }
     const pt: Pt | null = text ? view.current?.fromXY(box.left + BOX.padX, box.top + BOX.h / 2) ?? null : null;
     setTyping(null);
     if (text && pt) { save({ id: crypto.randomUUID(), k: "text", c: box.color, pts: [pt], text }); now.current.onToolDone(); }
   };
+
+  const picked = tool === "none" && sel ? items.find((i) => i.id === sel) ?? null : null;
+  const change = (d: Drawing) => onChange(items.map((i) => (i.id === d.id ? d : i)));
 
   return (
     <>
@@ -181,11 +310,28 @@ export function DrawLayer({ view, items, onChange, tool, color, onToolDone }: {
         style={{ pointerEvents: tool === "none" ? "none" : "auto", touchAction: tool === "none" ? undefined : "none" }}
         className={`absolute inset-0 z-[3] h-full w-full select-none ${tool === "text" ? "cursor-text" : tool === "erase" ? "cursor-default" : "cursor-crosshair"}`} />
       {box ? (
-        <input ref={input} type="text" maxLength={MAX_TEXT} aria-label="Text to put on the chart" placeholder="Type, then Enter" autoComplete="off" spellCheck={false} enterKeyHint="done"
+        <input ref={input} key={box.edit ?? "new"} defaultValue={box.text ?? ""} type="text" maxLength={MAX_TEXT} aria-label={box.edit ? "Words of this text" : "Text to put on the chart"} placeholder="Type, then Enter" autoComplete="off" spellCheck={false} enterKeyHint="done"
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); settle(true); } else if (e.key === "Escape") { e.preventDefault(); settle(false); } }}
           onBlur={() => settle(true)}
           style={{ left: box.left, top: box.top, width: Math.min(BOX.w, (view.current?.plot().w ?? BOX.w) - 8), height: BOX.h, color: box.color, fontSize: 13, fontWeight: 500, lineHeight: `${BOX.h - 2}px`, padding: `0 ${BOX.padX - 1}px` }}
           className="absolute z-[5] rounded-md border border-chrome-3 bg-black/85 font-sans outline-none placeholder:font-normal placeholder:text-muted/70" />
+      ) : null}
+      {picked && !box ? (
+        <div data-draw-bar role="toolbar" aria-label="Selected drawing"
+          className="absolute bottom-10 left-1/2 z-[5] flex -translate-x-1/2 items-center gap-0.5 rounded-[11px] border border-border bg-surface p-0.5 shadow-[0_10px_30px_rgba(0,0,0,0.7)]">
+          {DRAW_COLORS.map((c) => (
+            <button key={c} type="button" aria-label={COLOR_NAME[c] ?? c} aria-pressed={picked.c === c} title={COLOR_NAME[c] ?? c} onClick={() => change({ ...picked, c })}
+              className="focus-ring grid h-7 w-6 shrink-0 place-items-center rounded-[8px] pointer-coarse:h-9 pointer-coarse:w-8">
+              <span className="block h-3 w-3 rounded-full" style={{ background: c, boxShadow: picked.c === c ? `0 0 0 2px #0b0b0c, 0 0 0 3.5px ${c}` : undefined }} />
+            </button>
+          ))}
+          <span aria-hidden className="mx-0.5 h-4 w-px bg-border" />
+          {picked.k === "text" ? (
+            <button type="button" onClick={() => openText(picked)} className="focus-ring h-7 shrink-0 rounded-[8px] px-2 text-[12px] text-muted hover:bg-surface-2 hover:text-text pointer-coarse:h-9">Edit</button>
+          ) : null}
+          <button type="button" aria-label="Delete this drawing" title="Delete (Del)" onClick={() => { onChange(items.filter((i) => i.id !== picked.id)); setSel(null); }}
+            className="focus-ring grid h-7 w-7 shrink-0 place-items-center rounded-[8px] text-muted hover:bg-surface-2 hover:text-sell pointer-coarse:h-9 pointer-coarse:w-9">{ICON.bin}</button>
+        </div>
       ) : null}
     </>
   );
@@ -194,7 +340,8 @@ export function DrawLayer({ view, items, onChange, tool, color, onToolDone }: {
 const Svg = ({ children }: { children: ReactNode }) => (
   <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>{children}</svg>
 );
-const ICON: Record<DrawKind | "erase" | "undo", ReactNode> = {
+const ICON: Record<DrawKind | "erase" | "undo" | "bin", ReactNode> = {
+  bin: <Svg><path d="M2.8 4.4h10.4M6.3 4.4V3a.8.8 0 01.8-.8h1.8a.8.8 0 01.8.8v1.4M4.2 4.4l.6 8.3a1 1 0 001 .9h4.4a1 1 0 001-.9l.6-8.3M6.7 7v4M9.3 7v4" /></Svg>,
   pen: <Svg><path d="M2.6 13.4l.8-3.2 7.3-7.3a1.2 1.2 0 011.7 0l.7.7a1.2 1.2 0 010 1.7l-7.3 7.3-3.2.8z" /><path d="M9.6 4l2.4 2.4" /></Svg>,
   line: <Svg><path d="M4.1 11.9l7.8-7.8" /><circle cx="3" cy="13" r="1.5" /><circle cx="13" cy="3" r="1.5" /></Svg>,
   hline: <Svg><path d="M1.5 8h4.7M9.8 8h4.7" /><circle cx="8" cy="8" r="1.8" /></Svg>,
@@ -211,13 +358,11 @@ const TOOLS: { k: DrawKind | "erase"; label: string; hint: string }[] = [
   { k: "text", label: "Text", hint: "Click where the words go" },
   { k: "erase", label: "Eraser", hint: "Click a drawing to remove it" },
 ];
-const COLOR_NAME: Record<string, string> = { "#f5f5f7": "White", "#e8c468": "Amber", "#2fbf71": "Green", "#e5484d": "Red", "#6fa8ff": "Blue" };
-
 /** The drawing tools. One "Draw" button in the chart header opens a strip under it that stays open while you draw:
  *  the header is already full (and narrow on a phone or in a four-chart grid), and a strip that stays keeps every
  *  change of tool or colour one press away. The strip wraps to two rows when the screen is narrow. */
-export function DrawTools({ tool, onTool, color, onColor, count, onUndo, onClear }: {
-  tool: Tool; onTool: (t: Tool) => void; color: string; onColor: (c: string) => void; count: number; onUndo: () => void; onClear: () => void;
+export function DrawTools({ tool, onTool, color, onColor, count, canUndo, onUndo, onClear }: {
+  tool: Tool; onTool: (t: Tool) => void; color: string; onColor: (c: string) => void; count: number; canUndo: boolean; onUndo: () => void; onClear: () => void;
 }) {
   const [open, setOpen] = useState(false);
   // "Clear all" asks once more, about exactly this many drawings, and stops asking after four seconds
@@ -282,7 +427,7 @@ export function DrawTools({ tool, onTool, color, onColor, count, onUndo, onClear
             ))}
           </div>
           <div className="flex items-center gap-0.5">
-            <button type="button" aria-label="Undo the last drawing" title="Undo the last drawing" disabled={count === 0} onClick={() => { setArmedFor(null); onUndo(); }}
+            <button type="button" aria-label="Undo the last change" title="Undo the last change" disabled={!canUndo} onClick={() => { setArmedFor(null); onUndo(); }}
               className={`${cell} text-muted hover:bg-surface-2 hover:text-text disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted`}>{ICON.undo}</button>
             <button type="button" disabled={count === 0} aria-label={armed ? "Clear all drawings? Press again to remove them" : "Clear all drawings"}
               onClick={() => { if (armed) { setArmedFor(null); onClear(); } else setArmedFor(count); }}
