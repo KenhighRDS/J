@@ -9,4 +9,5 @@
 - [x] 8. Share as post or story
 - [x] 9. Tests (SQL assertions, unit tests), render at 360 / 768 / 1440, docs
 - [x] 10. Risk in percent of the balance in the order ticket
-- [ ] 11. Owner: compile the EA (1.10), demo checklist in docs/terminal.md; say "deploy" for the migrations, `terminal-alerts` and the web app
+- [x] 11a. Deployed 14 Dec: the four migrations, `terminal-alerts` and the web app are live (function source diffed against the repo; notify and scan answer 200 from the database)
+- [ ] 11b. Owner: compile the EA (1.10), demo checklist in docs/terminal.md, then one price alert with the page closed
