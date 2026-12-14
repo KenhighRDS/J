@@ -95,6 +95,8 @@ too. J has no measured hit rate for them yet.
 - One, two or four charts at once (the three layout buttons in the header; a phone shows one). Click a chart to work on it: the header, the ticket and the drawing tools follow it. Each chart keeps its own symbol and timeframe.
 - Full screen: the button at the end of the header shows the charts alone on the whole screen, as many as are open. In a grid, the corner button of one chart shows only that chart.
 - New window: opens the current chart in a browser window of its own (`/terminal/window`). Drag it to another screen and use its own layout and full screen buttons. The button at the end of the tab row does the same for the panels (trades, orders, ticket, alerts, scanner), so the charts can fill one screen and the panels another. Windows share the account, not the layout: each window keeps its own charts. If nothing opens, allow pop-ups for J.
+- Panels in their own window: while that window is open, the main page leaves the panels out and the charts take the room; a slim row says where they are and has "Show them here too". Picks made in the panels window (a symbol in Trades or Orders, a closed trade in History, a shape in the Scanner) move the chart on the main page, and the Alert button on the main page opens Alerts in the panels window. Closing the window brings the panels back. This works between windows of the same browser.
+- Minimise: the arrow at the end of the tab row folds the panels down to the row of tabs, so the charts get the height. Any tab, the Alert button or the arrow opens them again. The choice is remembered on that browser.
 
 ## Symbols
 

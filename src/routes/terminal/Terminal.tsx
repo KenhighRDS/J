@@ -6,6 +6,7 @@ import { Sheet } from "../../components/ui";
 import { api as liveApi, HISTORY_EA, TIMEFRAMES, usePolled, useTerminalState, type Notice, type TerminalApi, type Tf } from "../../lib/terminal/api";
 import { DRAW_COLORS, type Drawing, type Tool } from "../../lib/terminal/draw";
 import { closedPips, fmtPips, fmtPrice, isBusy, levelProblem, pipsFor, presetSymbols, snapPrice, versionAtLeast, type ClosedTrade, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
+import { PANELS_CHANNEL, readPanelMsg, type PanelMsg } from "../../lib/terminal/panels";
 import { scanPatterns } from "../../lib/terminal/patterns";
 import { AlertsPanel } from "./Alerts";
 import { ChartCell, type Cell } from "./Cell";
@@ -168,10 +169,14 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
   const [seed, setSeed] = useState<{ symbol: string; price: number; n: number } | null>(null);
   const [toasts, setToasts] = useState<Notice[]>([]);
   const [full, setFull] = useState(false);
+  const [dockMin, setDockMin] = useState(() => !pop && load<boolean>("jt.dockMin", false) === true);
+  // the panels in a window of their own: the main page then leaves them out, unless it is asked to show them too
+  const [panelOut, setPanelOut] = useState(false);
+  const [dockHere, setDockHere] = useState(false);
   const root = useRef<HTMLDivElement>(null);
 
   // a phone shows one chart; the others keep their place for a wider screen
-  const roomy = useMedia("(min-width: 768px)");
+  const roomy = useMedia("(min-width: 768px)"), wide = useMedia("(min-width: 1024px)");
   const count = pop?.kind === "panel" ? 1 : roomy ? layout : 1;
   const active = Math.min(activeIdx, count - 1);
   const symbol = cells[active].symbol, tf = cells[active].tf;
@@ -248,8 +253,33 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
     for (const k of ["pop", "s", "tf", "tab"]) q.delete(k);
     for (const [k, v] of Object.entries(params)) q.set(k, v);
     const path = window.location.pathname === "/terminal" ? "/terminal/window" : window.location.pathname;
-    if (!window.open(`${path}?${q}`, name, `popup=yes,width=${w},height=${h}`)) setFlash("The browser blocked the new window. Allow pop-ups for J and try again.");
+    const win = window.open(`${path}?${q}`, name, `popup=yes,width=${w},height=${h}`);
+    if (!win) setFlash("The browser blocked the new window. Allow pop-ups for J and try again.");
+    return win;
   };
+
+  const chan = useRef<BroadcastChannel | null>(null), onMsg = useRef<(m: PanelMsg) => void>(() => {});
+  const pingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined), panelWin = useRef<Window | null>(null);
+  const tell = (m: PanelMsg) => { try { chan.current?.postMessage(m); } catch { /* the other window is gone */ } };
+  const popKind = pop?.kind ?? null;
+  useEffect(() => {
+    if (popKind === "chart" || typeof BroadcastChannel === "undefined") return;
+    const ch = new BroadcastChannel(PANELS_CHANNEL); chan.current = ch;
+    ch.onmessage = (e) => { const m = readPanelMsg(e.data); if (m) onMsg.current(m); };
+    if (popKind === "panel") {
+      const bye = () => ch.postMessage({ t: "bye" });
+      ch.postMessage({ t: "here" });
+      window.addEventListener("pagehide", bye);
+      return () => { window.removeEventListener("pagehide", bye); bye(); ch.close(); chan.current = null; };
+    }
+    // the main page asks when it opens and whenever it comes back in front; no answer means no panels window
+    const ask = () => { ch.postMessage({ t: "ping" }); clearTimeout(pingTimer.current); pingTimer.current = setTimeout(() => { setPanelOut(false); setDockHere(false); }, 900); };
+    const seen = () => { if (document.visibilityState === "visible") ask(); };
+    // a window this page opened can be watched directly, for the case where it closed without a word
+    const closedCheck = setInterval(() => { if (panelWin.current?.closed) { panelWin.current = null; ask(); } }, 1000);
+    ask(); window.addEventListener("focus", ask); document.addEventListener("visibilitychange", seen);
+    return () => { clearInterval(closedCheck); clearTimeout(pingTimer.current); window.removeEventListener("focus", ask); document.removeEventListener("visibilitychange", seen); ch.close(); chan.current = null; };
+  }, [popKind]);
 
   // drawings: kept per symbol, loaded when a chart of that symbol opens, saved a moment after the last stroke
   const loadedDraw = useRef(new Set<string>()), pendingDraw = useRef(new Map<string, Drawing[]>()), saveTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
@@ -321,7 +351,7 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
   // Prices typed for one symbol mean nothing on another: every switch of chart clears them.
   const clearLevels = () => setDraft((d) => ({ ...d, price: null, sl: null, tp: null }));
   const setCell = (i: number, patch: Partial<Cell>) => setCells((cs) => cs.map((c, k) => (k === i ? { ...c, ...patch } : c)));
-  const pick = (s: string) => { if (s !== symbol) clearLevels(); setCell(active, { symbol: s }); setShown(null); setFocus(null); };
+  const pick = (s: string) => { if (s !== symbol) clearLevels(); setCell(active, { symbol: s }); setShown(null); setFocus(null); if (panelOnly) tell({ t: "pick", symbol: s }); };
   const activate = (i: number) => { if (i === active) return; if (cells[i].symbol !== symbol) clearLevels(); setActiveIdx(i); setTool("none"); };
   const changeLayout = (n: Layout) => { setLayout(n); if (activeIdx >= n) activate(0); };
 
@@ -410,12 +440,39 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
     setCell(active, { symbol: h.symbol, tf: h.tf }); setShown(h);
     if (pts.length) setFocus({ symbol: h.symbol, tf: h.tf, from: pts[0].t, to: pts[pts.length - 1].t, n: Date.now() });
     reveal("jt-charts");
+    if (panelOnly) tell({ t: "hit", hit: h });
   };
   const openTrade = (t: ClosedTrade) => {
     if (t.symbol !== symbol) clearLevels();
     setCell(active, { symbol: t.symbol }); setShown(null);
     setFocus({ symbol: t.symbol, tf: null, from: t.opened_at ?? t.closed_at, to: t.closed_at, n: Date.now(), deal: t.deal });
     reveal("jt-charts");
+    if (panelOnly) tell({ t: "trade", trade: t });
+  };
+  const setMarks = (on: boolean) => { setHistMarks(on); save("jt.histMarks", on); if (panelOnly) tell({ t: "marks", on }); };
+
+  // the two windows: the panels window says it is there, the main page answers by leaving its own panels out
+  const dockAway = !pop && panelOut && !dockHere;
+  const minimise = (on: boolean) => { setDockMin(on); save("jt.dockMin", on); };
+  /** Open one of the panels, wherever they are: here (opened up again if they were minimised) or in their own window. */
+  const showTab = (t: Tab, at?: { symbol: string; price: number }, bringIntoView = false) => {
+    setTab(t); if (dockMin) minimise(false);
+    if (at) setSeed({ ...at, n: Date.now() });
+    if (dockAway) tell({ t: "tab", tab: t, ...(at ? { seed: at } : {}) });
+    else if (bringIntoView) setTimeout(() => reveal("jt-dock"), 0);
+  };
+  onMsg.current = (m) => {
+    if (panelOnly) {
+      if (m.t === "ping") tell({ t: "here" });
+      if (m.t === "tab" && (TABS as readonly string[]).includes(m.tab)) { setTab(m.tab as Tab); if (m.seed) setSeed({ ...m.seed, n: Date.now() }); }
+      return;
+    }
+    if (m.t === "here") { clearTimeout(pingTimer.current); setPanelOut(true); }
+    if (m.t === "bye") { setPanelOut(false); setDockHere(false); }
+    if (m.t === "pick") pick(m.symbol);
+    if (m.t === "hit") { const h = m.hit as ScanHit; if (isTf(h.tf)) openHit(h); }
+    if (m.t === "trade") openTrade(m.trade as ClosedTrade);
+    if (m.t === "marks") setHistMarks(m.on);
   };
   const openNotice = (n: Notice) => {
     setToasts((t) => t.filter((x) => x.id !== n.id));
@@ -444,7 +501,10 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
   const watchlist = <Watchlist symbols={symbols} watch={watch} current={symbol} hits={scan.hits} canEdit={own} onPick={pick} onRemove={(s) => void toggleWatch(s)} onAdd={() => setPicker(true)} />;
   const emptyText = own ? "Add a symbol to the watchlist to open its chart." : "Pick a symbol from the watchlist.";
   const items = symbol ? drawn[symbol] ?? [] : [];
-  const alertHere = () => { if (symbol && sym?.bid != null) setSeed({ symbol, price: sym.bid, n: Date.now() }); setTab("alerts"); document.getElementById("jt-dock")?.scrollIntoView({ block: "nearest", behavior: "smooth" }); };
+  const alertHere = () => showTab("alerts", symbol && sym?.bid != null ? { symbol, price: sym.bid } : undefined, true);
+  const dockOpen = panelOnly || !dockMin;
+  const dockShut = dockAway || !dockOpen;   // the charts take the room the panels gave up
+  const flashToast = !!flash && (chartsOnly || (dockShut && !(own && wide)));   // the ticket on a wide page shows it otherwise
   const gridShape = count === 1 ? "grid-cols-1 grid-rows-1" : count === 2 ? "grid-cols-1 grid-rows-2 @3xl:grid-cols-2 @3xl:grid-rows-1" : "grid-cols-2 grid-rows-2";
 
   return (
@@ -510,14 +570,14 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
       </header>
       {!online ? <p className="shrink-0 border-b border-border bg-surface px-3 py-2 text-[13px] text-muted">{own ? "MT5 is not answering. Prices are frozen and no order can be sent until the EA is running again." : "The price feed is offline right now."}</p> : null}
       {own && online && state.settings && !state.settings.trading_enabled && !chartsOnly ? (
-        <p className="shrink-0 border-b border-border bg-surface px-3 py-2 text-[13px] text-muted">New trades from J are off. <button type="button" className="focus-ring rounded text-text underline decoration-border underline-offset-4" onClick={() => setTab("settings")}>Open settings</button> to switch them on.</p>
+        <p className="shrink-0 border-b border-border bg-surface px-3 py-2 text-[13px] text-muted">New trades from J are off. <button type="button" className="focus-ring rounded text-text underline decoration-border underline-offset-4" onClick={() => showTab("settings", undefined, true)}>Open settings</button> to switch them on.</p>
       ) : null}
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         {!chartsOnly && !panelOnly ? <aside className="hidden w-[224px] shrink-0 border-r border-border lg:block" aria-label="Watchlist">{watchlist}</aside> : null}
         <div className="flex min-w-0 flex-1 flex-col">
           {chartsOn ? (
-            <div id="jt-charts" className={`@container scroll-mt-24 ${chartsOnly ? "min-h-0 flex-1" : `${count > 1 ? "h-[78vh]" : "h-[52vh]"} min-h-[300px] shrink-0 lg:h-auto lg:min-h-0 lg:flex-1`}`}>
-              <div className={`grid h-full gap-px bg-border ${gridShape}`}>
+            <div id="jt-charts" className={`@container relative scroll-mt-24 ${chartsOnly ? "min-h-0 flex-1" : dockShut ? `${count > 1 ? "min-h-[78vh]" : "min-h-[52vh]"} flex-1 lg:min-h-0` : `${count > 1 ? "h-[78vh]" : "h-[52vh]"} min-h-[300px] shrink-0 lg:h-auto lg:min-h-0 lg:flex-1`}`}>
+              <div className={`absolute inset-0 grid gap-px bg-border ${gridShape}`}>
                 {cells.slice(0, count).map((cell, i) => {
                   const q = symbols.find((x) => x.s === cell.symbol);
                   return (
@@ -531,26 +591,38 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
               </div>
             </div>
           ) : null}
-          {!chartsOnly ? (
-            <section id="jt-dock" className={panelOnly ? "flex min-h-0 flex-1 flex-col" : "flex shrink-0 flex-col border-t border-border lg:h-[272px]"} aria-label="Trades, orders and tools">
-              <div className="flex shrink-0 items-center border-b border-border">
+          {dockAway && !chartsOnly ? (
+            <section id="jt-dock" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-border px-3 py-1.5" aria-label="Trades, orders and tools">
+              <p className="min-w-0 flex-1 text-[13px] text-muted">Trades, orders and tools are open in their own window.</p>
+              <button type="button" onClick={() => setDockHere(true)} className={headBtn}>Show them here too</button>
+            </section>
+          ) : !chartsOnly ? (
+            <section id="jt-dock" className={panelOnly ? "flex min-h-0 flex-1 flex-col" : `flex shrink-0 flex-col border-t border-border ${dockOpen ? "lg:h-[272px]" : ""}`} aria-label="Trades, orders and tools">
+              <div className={`flex shrink-0 items-center ${dockOpen ? "border-b border-border" : ""}`}>
                 <div className="flex min-w-0 flex-1 gap-1 overflow-x-auto px-2 py-1.5 [scrollbar-width:none]" role="tablist">
-                  {tabs.map((t) => <button key={t.key} type="button" role="tab" aria-selected={tabOn === t.key} onClick={() => setTab(t.key)}
-                    className={`focus-ring h-8 shrink-0 rounded-[9px] px-3 text-[13px] ${t.small ? narrowOnly : ""} ${tabOn === t.key ? "bg-surface-2 text-text" : "text-muted hover:text-text"}`}>{t.label}</button>)}
+                  {tabs.map((t) => <button key={t.key} type="button" role="tab" aria-selected={dockOpen && tabOn === t.key} onClick={() => showTab(t.key)}
+                    className={`focus-ring h-8 shrink-0 rounded-[9px] px-3 text-[13px] ${t.small ? narrowOnly : ""} ${dockOpen && tabOn === t.key ? "bg-surface-2 text-text" : "text-muted hover:text-text"}`}>{t.label}</button>)}
                 </div>
                 {!pop ? (
-                  <button type="button" onClick={() => openWindow({ pop: "panel", tab: tabOn, s: symbol ?? "" }, "jt-panel", 820, 640)} aria-label="Open these panels in a new window" title="Panels in a new window" className={`${iconBtn()} mr-2 hidden md:grid`}>
-                    <svg {...ico}><rect x="2" y="5" width="9" height="8.5" rx="1.5" /><path d="M5.5 5V3.5a1 1 0 011-1H13a1 1 0 011 1V10a1 1 0 01-1 1h-2" /></svg>
-                  </button>
+                  <div className="mr-2 flex shrink-0 items-center gap-0.5">
+                    <button type="button" onClick={() => { const w = openWindow({ pop: "panel", tab: tabOn, s: symbol ?? "" }, "jt-panel", 820, 640); if (w) { panelWin.current = w; setDockHere(false); } }}
+                      aria-label="Open these panels in a new window" title="Panels in a new window" className={`${iconBtn()} hidden md:grid`}>
+                      <svg {...ico}><rect x="2" y="5" width="9" height="8.5" rx="1.5" /><path d="M5.5 5V3.5a1 1 0 011-1H13a1 1 0 011 1V10a1 1 0 01-1 1h-2" /></svg>
+                    </button>
+                    <button type="button" onClick={() => minimise(dockOpen)} aria-expanded={dockOpen} aria-controls="jt-dock-body" aria-label={dockOpen ? "Minimise these panels" : "Open these panels"} title={dockOpen ? "Minimise" : "Open"} className={iconBtn()}>
+                      <svg {...ico}><path d={dockOpen ? "M4 6l4 4 4-4" : "M4 10l4-4 4 4"} /></svg>
+                    </button>
+                  </div>
                 ) : null}
               </div>
-              <div className={`min-h-[220px] ${panelOnly ? "min-h-0 flex-1 overflow-y-auto" : "lg:min-h-0 lg:flex-1 lg:overflow-y-auto"}`} role="tabpanel">
+              {dockOpen ? (
+              <div id="jt-dock-body" className={`min-h-[220px] ${panelOnly ? "min-h-0 flex-1 overflow-y-auto" : "lg:min-h-0 lg:flex-1 lg:overflow-y-auto"}`} role="tabpanel">
                 {tabOn === "trade" ? <div className={`mx-auto max-w-[420px] ${narrowOnly}`}>{ticket}</div> : null}
                 {tabOn === "watchlist" ? <div className={narrowOnly}>{watchlist}</div> : null}
                 {tabOn === "positions" ? <Positions positions={positions} symbols={symbols} commands={commands} canAct={online} onPick={pick} onModify={modifyPos} onClose={closePos} /> : null}
                 {tabOn === "orders" ? <Orders orders={orders} symbols={symbols} commands={commands} canAct={online} onPick={pick} onModify={modifyOrd} onCancel={cancelOrd} /> : null}
                 {tabOn === "history" ? <History trades={history} symbol={symbol} eaVersion={state.account?.ea_version ?? null} eaOk={eaOk} online={online} onOpen={openTrade} open={focus?.deal ?? null}
-                  marks={histMarks} onMarks={(on) => { setHistMarks(on); save("jt.histMarks", on); }} /> : null}
+                  marks={histMarks} onMarks={setMarks} /> : null}
                 {tabOn === "activity" ? <Activity commands={commands} events={state.events ?? []} symbols={symbols} /> : null}
                 {tabOn === "alerts" ? <AlertsPanel api={api} data={alertsPoll.data} symbol={symbol} sym={sym} canAdd={!!sym?.live && sym.bid != null} onChanged={refreshAlerts} onPick={pick} seed={seed} /> : null}
                 {tabOn === "scanner" ? <Scanner scan={scan} count={watch.length} onTf={(t) => setScan((s) => ({ ...s, tf: t }))} onScan={startScan} onOpen={openHit} open={shown} /> : null}
@@ -559,14 +631,15 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
                   : <div className="p-4"><LinkSteps api={api} online={false} account={undefined} onChanged={refresh} preview={previewCode} /><p className="mt-2 max-w-[60ch] text-[13px] text-muted">Until you link your own MT5 you see the shared price feed and can use the charts and the scanner. Trading needs your own link.</p></div>) : null}
                 {flash && tabOn !== "trade" ? <p role="alert" className={`mx-3 my-2 rounded-[12px] border border-sell/50 px-3 py-2 text-[13px] text-sell ${own && !panelOnly ? "lg:hidden" : ""}`}>{flash}</p> : null}
               </div>
+              ) : null}
             </section>
           ) : null}
         </div>
         {own && !chartsOnly && !panelOnly ? <aside className="hidden w-[292px] shrink-0 overflow-y-auto border-l border-border lg:block" aria-label="Order ticket">{ticket}</aside> : null}
       </div>
-      {toasts.length || (flash && chartsOnly) ? (
+      {toasts.length || flashToast ? (
         <div className="fixed bottom-20 right-3 z-40 flex w-[min(340px,calc(100vw-24px))] flex-col gap-2">
-          {flash && chartsOnly ? (
+          {flashToast ? (
             <div role="alert" className="flex items-start gap-2 rounded-[12px] border border-sell/50 bg-surface px-3 py-2.5 shadow-[0_12px_40px_rgba(0,0,0,0.7)]">
               <p className="min-w-0 flex-1 text-[13px] text-sell">{flash}</p>
               <button type="button" onClick={() => setFlash(null)} className="focus-ring rounded-md text-[12px] text-muted hover:text-text">Close</button>
