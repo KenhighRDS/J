@@ -6,5 +6,5 @@
 - [x] 4. History: migration `20261216000100_terminal_history.sql` (table, wrapped sync, RPC) with DB assertions; EA 1.12 upload; `api.history`, simulator, History tab
 - [x] 5. Checks: typecheck, lint, unit tests, DB tests, build, browser runs at 1440 / 768 / 360 (mouse and touch)
 - [x] 6. Docs: `docs/terminal.md`
-- [ ] 7. Owner: say the word to apply the migration and publish the web app
+- [x] 7. Deployed on the owner's word (14 Dec): migration `terminal_history` applied to production (sync kept running, table closed to the app, inner sync not callable), web published and the live bundle checked for the new code and EA 1.12
 - [ ] 8. Owner: download EA 1.12, compile, attach; compare one closed demo trade with MT5's own history
