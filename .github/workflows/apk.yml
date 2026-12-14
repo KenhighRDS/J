@@ -14,6 +14,8 @@ jobs:
     timeout-minutes: 30
     env:
       J_VERSION_CODE: ${{ github.run_number }}
+      # Steps cannot read secrets in `if:`, so the check happens here.
+      CAN_PUBLISH: ${{ secrets.RELEASES_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -58,9 +60,12 @@ jobs:
       - name: Collect APK
         run: cp android/app/build/outputs/apk/release/app-release.apk "J-${{ steps.v.outputs.version }}.apk"
       - uses: actions/upload-artifact@v4
-        with: { name: J-${{ steps.v.outputs.version }}, path: J-${{ steps.v.outputs.version }}.apk, retention-days: 7 }
+        with:
+          name: J-${{ steps.v.outputs.version }}
+          path: J-${{ steps.v.outputs.version }}.apk
+          retention-days: 7
       - name: Publish to releases repo
-        if: ${{ secrets.RELEASES_TOKEN != '' }}
+        if: env.CAN_PUBLISH == 'true'
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           REPO: ${{ vars.RELEASES_REPO || 'KenhighRDS/j-releases' }}
