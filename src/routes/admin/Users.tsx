@@ -5,8 +5,8 @@ import { callFunction, supabase } from "../../lib/supabase";
 import { agoShort } from "../../lib/format";
 import type { Device, Profile } from "../../lib/types";
 
-export interface Channel { key: string; label: string; kind: "forex" | "wann" | "stocks" | "crypto" | "terminal" | "copy"; default_enabled: boolean; sort: number }
-const channelHint: Record<Channel["kind"], string> = { forex: "Forex signals from the EA", wann: "Game calls from Wann", stocks: "Stock picks after each US close", crypto: "Crypto picks, daily", terminal: "Charts and trading through their own MT5, on the web", copy: "Your trades, sent as signals" };
+export interface Channel { key: string; label: string; kind: "forex" | "wann" | "stocks" | "crypto" | "terminal" | "alerts" | "copy"; default_enabled: boolean; sort: number }
+const channelHint: Record<Channel["kind"], string> = { forex: "Forex signals from the EA", wann: "Game calls from Wann", stocks: "Stock picks after each US close", crypto: "Crypto picks, daily", terminal: "Charts and trading through their own MT5, on the web", alerts: "Price and pattern alerts you send from the terminal", copy: "Your trades, sent as signals" };
 export interface UserRow extends Profile { devices: Pick<Device, "platform" | "last_seen">[]; on: Record<string, boolean>; until?: Record<string, string | null>; expired?: Record<string, boolean>; tracker: { last_heartbeat: string | null } | null; stats: { taken: number; missed: number; skipped: number } }
 
 export function Users({ me, preview }: { me: Profile; preview?: { users: UserRow[]; channels: Channel[] } }) {

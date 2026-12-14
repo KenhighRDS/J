@@ -78,6 +78,64 @@ export function entryProblem(a: {
 }
 
 /**
+ * The lot size that loses `pct` percent of `balance` if the stop is hit. Rounded DOWN to the broker's lot step, so the
+ * real risk is never above what was asked. `lots` is null when it cannot be worked out; `why` then says what is missing.
+ */
+export function lotsForRisk(a: { balance: number | null | undefined; pct: number; entry: number | null; sl: number | null; sym: SymbolInfo | undefined; maxLot?: number | null }):
+  { lots: number | null; risk: number | null; why: string | null } {
+  const none = (why: string) => ({ lots: null, risk: null, why });
+  const { sym } = a;
+  if (!sym || sym.vol_min == null || !sym.tick_size || !sym.tick_value) return none("Waiting for MT5 to send this symbol.");
+  if (a.balance == null || !(a.balance > 0)) return none("MT5 has not sent the account balance.");
+  if (!(a.pct > 0)) return none("Enter the risk in percent.");
+  if (a.pct > 10) return none("More than 10% on one trade is not offered here.");
+  if (a.sl == null) return none("Set a stop: the lot size comes from the distance to it.");
+  if (a.entry == null) return none("Enter a price.");
+  const perLot = moneyFor(sym, a.entry - a.sl, 1);
+  if (perLot == null || !(perLot > 0)) return none("The stop is at the entry.");
+  const want = (a.balance * a.pct) / 100, step = sym.vol_step || sym.vol_min, dec = Math.max(decimals(step), decimals(sym.vol_min));
+  const lots = Number((Math.floor(want / perLot / step + 1e-9) * step).toFixed(dec));
+  const one = Number((perLot * sym.vol_min).toFixed(2));
+  if (lots < sym.vol_min) return none(`Too small: the smallest lot (${sym.vol_min}) already risks ${one}.`);
+  if (a.maxLot != null && lots > a.maxLot) return none(`That needs ${lots} lots, above your limit of ${a.maxLot}. Raise the limit in Settings or lower the risk.`);
+  if (sym.vol_max != null && lots > sym.vol_max) return none(`That needs ${lots} lots, more than the broker takes (${sym.vol_max}).`);
+  return { lots, risk: Number((perLot * lots).toFixed(2)), why: null };
+}
+
+const FX = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "NZD", "CAD"];
+const FX_ORDER = ["EUR", "GBP", "AUD", "NZD", "USD", "CAD", "CHF", "JPY"];   // the usual base/quote order: EURUSD, not USDEUR
+/** The 28 pairs of the eight major currencies, majors first. */
+export const FX_PAIRS: string[] = (() => {
+  const out: string[] = [];
+  for (let i = 0; i < FX_ORDER.length; i++) for (let j = i + 1; j < FX_ORDER.length; j++) out.push(FX_ORDER[i] + FX_ORDER[j]);
+  const major = (p: string) => (p.includes("USD") ? 0 : 1);
+  return out.filter((p) => FX.includes(p.slice(0, 3)) && FX.includes(p.slice(3))).sort((a, b) => major(a) - major(b));
+})();
+const METALS = [["XAUUSD", "GOLD"], ["XAGUSD", "SILVER"]];
+const OILS = [["XTIUSD", "USOIL", "WTI", "USOUSD", "CRUDEOIL", "SPOTCRUDE", "USCRUDE", "CL-OIL", "OILUSD"], ["XBRUSD", "UKOIL", "BRENT", "UKOUSD", "SPOTBRENT", "UKBRENT"]];
+
+/**
+ * Picks the FX pairs, gold, silver and oil out of a broker's symbol list. Brokers add their own endings ("EURUSD.s",
+ * "XAUUSDm") and often list several variants of one pair; the ending most of the pairs share is taken as this
+ * account's, so the list does not fill up with twins.
+ */
+export function presetSymbols(all: readonly string[]): string[] {
+  const upper = all.map((s) => ({ s, u: s.toUpperCase() }));
+  const variants = (base: string) => upper.filter((x) => x.u.startsWith(base) && x.u.length - base.length <= 6 && !/^[A-Z]{3}$/.test(x.u.slice(base.length)) ).map((x) => ({ s: x.s, tail: x.s.slice(base.length) }));
+  const votes = new Map<string, number>();
+  for (const p of FX_PAIRS) for (const v of variants(p)) votes.set(v.tail, (votes.get(v.tail) ?? 0) + 1);
+  const tail = [...votes.entries()].sort((a, b) => b[1] - a[1] || a[0].length - b[0].length)[0]?.[0] ?? "";
+  const best = (names: string[]) => {
+    for (const n of names) { const v = variants(n); const hit = v.find((x) => x.tail === tail); if (hit) return hit.s; }
+    for (const n of names) { const v = variants(n).sort((a, b) => a.tail.length - b.tail.length)[0]; if (v) return v.s; }
+    return null;
+  };
+  const out: string[] = [];
+  for (const group of [...FX_PAIRS.map((p) => [p]), ...METALS, ...OILS]) { const s = best(group); if (s && !out.includes(s)) out.push(s); }
+  return out;
+}
+
+/**
  * Why MT5 would refuse a stop or target, or null. `ref` is the price the levels sit around: for an open trade the
  * price it would close at now (bid for a buy, ask for a sell), for a waiting order its own price. Unknown price: no
  * opinion, MT5 decides.

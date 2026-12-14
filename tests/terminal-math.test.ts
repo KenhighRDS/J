@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { entryProblem, levelProblem, mergeTail, moneyFor, rMultiple, snapLots, snapPrice, statusView, toBars, type Command, type SymbolInfo } from "../src/lib/terminal/math.ts";
+import { FX_PAIRS, entryProblem, levelProblem, lotsForRisk, mergeTail, presetSymbols, moneyFor, rMultiple, snapLots, snapPrice, statusView, toBars, type Command, type SymbolInfo } from "../src/lib/terminal/math.ts";
 import { accessLine, hasForex, homeFor } from "../src/lib/channels.ts";
 
 const xau: SymbolInfo = { s: "XAUUSD", digits: 2, point: 0.01, tick_size: 0.01, tick_value: 1, contract: 100, vol_min: 0.01, vol_max: 100, vol_step: 0.01, stops: 0, bid: 2400.0, ask: 2400.3, qt: 1, live: true };
@@ -92,4 +92,31 @@ test("a stop or target on the wrong side of the price is caught before it is sen
   assert.equal(levelProblem("buy", 2400, 2395, null), null);      // a stop above the entry is fine once price has moved on
   assert.equal(levelProblem("buy", null, 2500, 10), null);        // price unknown: MT5 decides
   assert.equal(levelProblem("buy", 2400, null, null), null);      // taking a stop off is always allowed
+});
+
+test("risk in percent gives the lot size, rounded down so the risk is never above what was asked", () => {
+  // XAUUSD: 1.00 of price = 100 per lot. A 10.00 stop is 1000 per lot. 1% of 10,000 = 100 -> 0.10 lots.
+  assert.deepEqual(lotsForRisk({ balance: 10_000, pct: 1, entry: 2400, sl: 2390, sym: xau }), { lots: 0.1, risk: 100, why: null });
+  // 12.50 stop = 1250 per lot -> 0.08 exactly; 13.00 stop = 1300 per lot -> 0.0769 -> 0.07 (down), risking 91
+  assert.equal(lotsForRisk({ balance: 10_000, pct: 1, entry: 2400, sl: 2387.5, sym: xau }).lots, 0.08);
+  assert.deepEqual(lotsForRisk({ balance: 10_000, pct: 1, entry: 2400, sl: 2387, sym: xau }), { lots: 0.07, risk: 91, why: null });
+  assert.equal(lotsForRisk({ balance: 10_000, pct: 1, entry: 2400, sl: 2413, sym: xau }).lots, 0.07);                 // a sell: the distance has no sign
+  assert.match(lotsForRisk({ balance: 10_000, pct: 1, entry: 2400, sl: null, sym: xau }).why!, /Set a stop/);
+  assert.match(lotsForRisk({ balance: 200, pct: 0.5, entry: 2400, sl: 2380, sym: xau }).why!, /smallest lot \(0\.01\) already risks 20/);
+  assert.match(lotsForRisk({ balance: 10_000, pct: 2, entry: 2400, sl: 2390, sym: xau, maxLot: 0.1 }).why!, /needs 0\.2 lots, above your limit of 0\.1/);
+  assert.match(lotsForRisk({ balance: null, pct: 1, entry: 2400, sl: 2390, sym: xau }).why!, /balance/);
+  assert.match(lotsForRisk({ balance: 10_000, pct: 25, entry: 2400, sl: 2390, sym: xau }).why!, /10%/);
+  assert.match(lotsForRisk({ balance: 10_000, pct: 1, entry: 2400, sl: 2400, sym: xau }).why!, /at the entry/);
+});
+
+test("the FX, gold and oil preset follows the broker's own names", () => {
+  assert.equal(FX_PAIRS.length, 28);
+  assert.deepEqual(FX_PAIRS.slice(0, 7).sort(), ["AUDUSD", "EURUSD", "GBPUSD", "NZDUSD", "USDCAD", "USDCHF", "USDJPY"]);
+  const plain = presetSymbols(["EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "XTIUSD", "US30", "BTCUSD", "EURUSDX"]);
+  assert.deepEqual(plain, ["EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "XTIUSD"]);
+  // two families on one server: the ending most pairs share wins, and each instrument is listed once
+  const twins = presetSymbols(["EURUSD", "EURUSD.s", "GBPUSD.s", "USDJPY.s", "AUDCAD.s", "XAUUSD.s", "XAUUSD", "USOIL.s", "UKOIL", "NAS100.s"]);
+  assert.deepEqual(twins, ["EURUSD.s", "GBPUSD.s", "USDJPY.s", "AUDCAD.s", "XAUUSD.s", "USOIL.s", "UKOIL"]);
+  assert.deepEqual(presetSymbols(["EURUSDm", "XAUUSDm", "GOLD", "BRENT", "EURUSDmicro"]), ["EURUSDm", "XAUUSDm", "BRENT"]);
+  assert.deepEqual(presetSymbols(["US500", "DE40"]), []);
 });

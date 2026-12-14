@@ -1,20 +1,79 @@
-// J Terminal (web only): the member's own MT5 on a chart. Prices, candles and trades come from the J_Terminal EA;
-// every order sent from here shows what MT5 did with it.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+// J Terminal (web only): the member's own MT5 on charts. Prices, candles and trades come from the J_Terminal EA;
+// every order sent from here shows what MT5 did with it. One to four charts, each of which can also live in a
+// window of its own on another screen.
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Sheet } from "../../components/ui";
-import { api as liveApi, TIMEFRAMES, useCandles, useTerminalState, type TerminalApi, type Tf } from "../../lib/terminal/api";
-import { fmtMoney, fmtPrice, isBusy, levelProblem, mergeTail, moneyFor, snapPrice, toBars, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
+import { api as liveApi, TIMEFRAMES, usePolled, useTerminalState, type Notice, type TerminalApi, type Tf } from "../../lib/terminal/api";
+import { DRAW_COLORS, type Drawing, type Tool } from "../../lib/terminal/draw";
+import { fmtMoney, fmtPrice, isBusy, levelProblem, moneyFor, presetSymbols, snapPrice, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
 import { scanPatterns } from "../../lib/terminal/patterns";
-import { Chart, INDICATORS, type ChartLine, type IndicatorKey } from "./Chart";
+import { AlertsPanel } from "./Alerts";
+import { ChartCell, type Cell } from "./Cell";
+import { INDICATORS, type ChartLine, type IndicatorKey } from "./Chart";
 import { Activity, Orders, Positions } from "./Dock";
+import { DrawTools } from "./Draw";
 import { Scanner, patternName, type Scan, type ScanHit } from "./Scanner";
 import { LinkSteps, SettingsPanel } from "./Setup";
-import { Ticket, emptyDraft, type Draft } from "./Ticket";
+import { Ticket, emptyDraft, sizeOf, type Draft } from "./Ticket";
 
 const load = <T,>(key: string, fallback: T): T => { try { const v = localStorage.getItem(key); return v == null ? fallback : (JSON.parse(v) as T); } catch { return fallback; } };
 const save = (key: string, value: unknown) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private mode: the choice just does not stick */ } };
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-type Tab = "trade" | "positions" | "orders" | "activity" | "scanner" | "watchlist" | "settings";
+const isTf = (t: unknown): t is Tf => (TIMEFRAMES as readonly unknown[]).includes(t);
+const TABS = ["trade", "positions", "orders", "activity", "alerts", "scanner", "watchlist", "settings"] as const;
+type Tab = (typeof TABS)[number];
+type Layout = 1 | 2 | 4;
+/** A window of its own: charts only, or the panels only. Read once from the address. */
+type Pop = { kind: "chart"; symbol: string | null; tf: Tf } | { kind: "panel"; symbol: string | null; tab: Tab } | null;
+function readPop(): Pop {
+  const q = new URLSearchParams(window.location.search), kind = q.get("pop"), s = q.get("s"), tf = q.get("tf"), tab = q.get("tab");
+  if (kind === "chart") return { kind, symbol: s, tf: isTf(tf) ? tf : "H1" };
+  if (kind === "panel") return { kind, symbol: s, tab: (TABS as readonly string[]).includes(tab ?? "") ? (tab as Tab) : "positions" };
+  return null;
+}
+const SPARE_TFS: Tf[] = ["H1", "H4", "D1", "M15"];
+function firstCells(pop: Pop): { cells: Cell[]; layout: Layout } {
+  const blank = (symbol: string | null): Cell[] => SPARE_TFS.map((tf) => ({ symbol, tf }));
+  if (pop) { const c = blank(pop.symbol); if (pop.kind === "chart") c[0].tf = pop.tf; return { cells: c, layout: 1 }; }
+  const old = load<string | null>("jt.symbol", null), oldTf = load<string>("jt.tf", "H1");
+  const saved = load<{ cells?: { symbol?: unknown; tf?: unknown }[]; layout?: unknown } | null>("jt.cells", null);
+  const cells = blank(old); if (isTf(oldTf)) cells[0].tf = oldTf;
+  (saved?.cells ?? []).slice(0, 4).forEach((c, i) => { cells[i] = { symbol: typeof c?.symbol === "string" ? c.symbol : null, tf: isTf(c?.tf) ? c.tf : cells[i].tf }; });
+  return { cells, layout: saved?.layout === 2 || saved?.layout === 4 ? saved.layout : 1 };
+}
+function useMedia(query: string) {
+  const [on, setOn] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => { const m = window.matchMedia(query), f = () => setOn(m.matches); m.addEventListener("change", f); f(); return () => m.removeEventListener("change", f); }, [query]);
+  return on;
+}
+/** A short tone when an alert arrives. Browsers allow it only after the page was clicked once; before that it stays silent. */
+function beep() {
+  try {
+    const ctx = new AudioContext(), o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime;
+    o.frequency.value = 880; g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.15, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+    o.connect(g).connect(ctx.destination); o.start(); o.stop(t + 0.55); o.onended = () => void ctx.close();
+  } catch { /* no sound: the toast is still shown */ }
+}
+
+const headBtn = "focus-ring h-8 rounded-[9px] border border-border px-2.5 text-[13px] text-text hover:bg-surface-2";
+const iconBtn = (on = false) => `focus-ring grid h-8 w-8 shrink-0 place-items-center rounded-[9px] ${on ? "bg-surface-2 text-text" : "text-muted hover:bg-surface-2 hover:text-text"}`;
+const ico = { width: 16, height: 16, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true } as const;
+
+/** A button with a small menu under it. Escape and a click outside close it. */
+function Menu({ label, button, className, width = 200, children }: { label?: string; button: ReactNode; className: string; width?: number; children: (close: () => void) => ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative min-w-0" onKeyDown={(e) => { if (e.key === "Escape" && open) { e.stopPropagation(); setOpen(false); } }}>
+      <button type="button" aria-label={label} aria-expanded={open} aria-haspopup="true" onClick={() => setOpen((v) => !v)} className={className}>{button}</button>
+      {open ? (
+        <>
+          <button type="button" aria-label="Close the menu" tabIndex={-1} className="fixed inset-0 z-20 cursor-default" onClick={() => setOpen(false)} />
+          <div style={{ width }} className="absolute left-0 top-10 z-30 max-h-[60vh] max-w-[calc(100vw-24px)] overflow-y-auto rounded-[12px] border border-border bg-surface p-1 shadow-[0_12px_40px_rgba(0,0,0,0.7)]">{children(() => setOpen(false))}</div>
+        </>
+      ) : null}
+    </div>
+  );
+}
 
 function Watchlist({ symbols, watch, current, hits, canEdit, onPick, onRemove, onAdd }: {
   symbols: SymbolInfo[]; watch: string[]; current: string | null; hits: ScanHit[]; canEdit: boolean; onPick: (s: string) => void; onRemove: (s: string) => void; onAdd: () => void;
@@ -52,15 +111,23 @@ function Watchlist({ symbols, watch, current, hits, canEdit, onPick, onRemove, o
   );
 }
 
-function SymbolPicker({ open, onClose, api, watch, onToggle }: { open: boolean; onClose: () => void; api: TerminalApi; watch: string[]; onToggle: (s: string) => void }) {
+function SymbolPicker({ open, onClose, api, watch, onToggle, onSet }: { open: boolean; onClose: () => void; api: TerminalApi; watch: string[]; onToggle: (s: string) => void; onSet: (list: string[]) => void }) {
   const [all, setAll] = useState<string[] | null>(null);
   const [q, setQ] = useState("");
   useEffect(() => { if (open) { setQ(""); api.marketWatch().then(setAll).catch(() => setAll([])); } }, [open, api]);
   const list = (all ?? []).filter((s) => s.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 80);
+  // the 28 currency pairs, gold, silver and oil, under the names this broker gives them
+  const preset = useMemo(() => presetSymbols(all ?? []).filter((s) => !watch.includes(s)), [all, watch]);
+  const room = Math.max(0, 80 - watch.length);
   return (
     <Sheet open={open} onClose={onClose} title="Symbols in your MT5">
       <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search" aria-label="Search symbols" className="focus-ring h-11 w-full rounded-[12px] border border-border bg-surface-2 px-3 text-[15px] outline-none" />
-      <ul className="mt-2 max-h-[46vh] overflow-y-auto">
+      {preset.length && room > 0 ? (
+        <button type="button" onClick={() => onSet([...watch, ...preset.slice(0, room)])} className="focus-ring mt-2 flex w-full items-center justify-between gap-3 rounded-[12px] border border-border px-3 py-2.5 text-left hover:bg-surface-2">
+          <span className="text-[14px] text-text">Add all FX pairs, gold and oil</span><span className="shrink-0 text-[13px] text-muted">{Math.min(preset.length, room)} symbols</span>
+        </button>
+      ) : null}
+      <ul className="mt-2 max-h-[40vh] overflow-y-auto">
         {all == null ? <li className="py-4 text-[14px] text-muted">Loading…</li> : list.length === 0 ? <li className="py-4 text-[14px] text-muted">{all.length ? "No symbol matches." : "MT5 has not sent its symbols yet. Symbols shown in MT5's Market Watch appear here."}</li> : null}
         {list.map((s) => { const on = watch.includes(s); return (
           <li key={s}><button type="button" onClick={() => onToggle(s)} aria-pressed={on} className="focus-ring flex w-full items-center justify-between rounded-[10px] px-2 py-2.5 text-left hover:bg-surface-2">
@@ -72,23 +139,43 @@ function SymbolPicker({ open, onClose, api, watch, onToggle }: { open: boolean; 
 }
 
 export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; previewCode?: string }) {
-  const [symbol, setSymbol] = useState<string | null>(() => load<string | null>("jt.symbol", null));
-  const [tf, setTf] = useState<Tf>(() => { const t = load<string>("jt.tf", "H1"); return (TIMEFRAMES as readonly string[]).includes(t) ? (t as Tf) : "H1"; });
+  const pop = useMemo(readPop, []);
+  const first = useMemo(() => firstCells(pop), [pop]);
+  const [cells, setCells] = useState<Cell[]>(first.cells);
+  const [layout, setLayout] = useState<Layout>(first.layout);
+  const [activeIdx, setActiveIdx] = useState(0);
   const [indicators, setIndicators] = useState<IndicatorKey[]>(() => load<IndicatorKey[]>("jt.ind", ["ema20", "ema50"]).filter((k) => INDICATORS.some((i) => i.key === k)));
-  const [tab, setTab] = useState<Tab>("positions");
-  const [draft, setDraft] = useState<Draft>(emptyDraft);
+  const [tab, setTab] = useState<Tab>(pop?.kind === "panel" ? pop.tab : "positions");
+  const [draft, setDraft] = useState<Draft>(() => {
+    const s = load<{ mode?: unknown; riskPct?: unknown }>("jt.size", {});
+    return { ...emptyDraft, mode: s.mode === "risk" ? "risk" : "lots", riskPct: typeof s.riskPct === "number" && s.riskPct > 0 && s.riskPct <= 10 ? s.riskPct : 1 };
+  });
   const [flash, setFlash] = useState<string | null>(null);
   const [lastId, setLastId] = useState<string | null>(null);
   const [picker, setPicker] = useState(false);
-  const [indMenu, setIndMenu] = useState(false);
   const [scan, setScan] = useState<Scan>({ tf: "H1", running: false, done: 0, total: 0, hits: [], missing: [], at: null });
   const [shown, setShown] = useState<ScanHit | null>(null);
+  const [tool, setTool] = useState<Tool>("none");
+  const [color, setColor] = useState<string>(DRAW_COLORS[0]);
+  const [drawn, setDrawn] = useState<Record<string, Drawing[]>>({});
+  const [shareIdx, setShareIdx] = useState<number | null>(null);
+  const [seed, setSeed] = useState<{ symbol: string; price: number; n: number } | null>(null);
+  const [toasts, setToasts] = useState<Notice[]>([]);
+  const [full, setFull] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+
+  // a phone shows one chart; the others keep their place for a wider screen
+  const roomy = useMedia("(min-width: 768px)");
+  const count = pop?.kind === "panel" ? 1 : roomy ? layout : 1;
+  const active = Math.min(activeIdx, count - 1);
+  const symbol = cells[active].symbol, tf = cells[active].tf;
+  const chartsOn = pop?.kind !== "panel", chartsOnly = chartsOn && (full || pop?.kind === "chart"), panelOnly = !chartsOn;
 
   const { state, stateFor, error, refresh } = useTerminalState(symbol, tf, api);
-  const { bars: loaded, loading, error: barsError } = useCandles(state?.linked ? symbol : null, tf, api);
-  useEffect(() => save("jt.symbol", symbol), [symbol]);
-  useEffect(() => save("jt.tf", tf), [tf]);
+  const linked = !!state?.linked;
+  useEffect(() => { if (!pop) save("jt.cells", { cells, layout }); }, [cells, layout, pop]);
   useEffect(() => save("jt.ind", indicators), [indicators]);
+  useEffect(() => save("jt.size", { mode: draft.mode, riskPct: draft.riskPct }), [draft.mode, draft.riskPct]);
 
   const own = !!state?.own, online = !!state?.online;
   const symbols = useMemo(() => state?.symbols ?? [], [state?.symbols]);
@@ -97,19 +184,94 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
   const orders = useMemo(() => state?.orders ?? [], [state?.orders]);
   const commands = useMemo(() => state?.commands ?? [], [state?.commands]);
   const sym = symbols.find((s) => s.s === symbol);
-  const digits = sym?.digits ?? 2, tick = sym?.tick_size || 1 / 10 ** digits;
-  const currency = state?.account?.currency;
+  const digits = sym?.digits ?? 2;
+  const currency = state?.account?.currency, balance = state?.account?.balance;
 
-  // first visit: open the first chart there is
+  // first visit: open the first chart there is, on every chart that has none
   useEffect(() => {
-    if (symbol || !state?.linked) return;
-    const first = watch[0] ?? positions[0]?.symbol ?? symbols[0]?.s;
-    if (first) setSymbol(first);
-  }, [symbol, state?.linked, watch, positions, symbols]);
+    if (!linked || cells.every((c) => c.symbol)) return;
+    const firstSymbol = cells.find((c) => c.symbol)?.symbol ?? watch[0] ?? positions[0]?.symbol ?? symbols[0]?.s;
+    if (firstSymbol) setCells((cs) => cs.map((c) => (c.symbol ? c : { ...c, symbol: firstSymbol })));
+  }, [linked, cells, watch, positions, symbols]);
 
-  // the live candle: the last bars MT5 sends with every poll, laid over what was loaded. Only for the chart they were asked for.
-  const tail = stateFor === `${symbol}|${tf}` ? state?.tail : undefined;
-  const bars = useMemo(() => (loaded.length && tail?.length ? mergeTail(loaded, toBars(tail)) : loaded), [loaded, tail]);
+  // live candles: the chart being worked on gets them with the page's own poll, the other charts with one extra call
+  const others = useMemo(() => (chartsOn ? cells.slice(0, count).filter((c, i) => i !== active && c.symbol).map((c) => ({ s: c.symbol as string, tf: c.tf })) : []), [cells, count, active, chartsOn]);
+  const othersKey = others.map((o) => `${o.s}|${o.tf}`).join(",");
+  const tails = usePolled(linked && others.length ? () => api.tails(others) : null, 1000, `${linked}|${othersKey}`);
+  const tailFor = (c: Cell, i: number) => (i === active ? (stateFor === `${c.symbol}|${c.tf}` ? state?.tail : undefined) : tails.data?.[`${c.symbol}|${c.tf}`]);
+
+  // alerts and what they sent
+  const alertsPoll = usePolled(linked ? () => api.alerts() : null, 4000, `a${linked}`);
+  const noticesPoll = usePolled(linked ? () => api.notices() : null, 5000, `n${linked}`);
+  const alertList = useMemo(() => (alertsPoll.data?.alerts ?? []).filter((a) => a.status === "active"), [alertsPoll.data]);
+  const seenNotice = useRef<number | null>(null);
+  const refreshAlerts = alertsPoll.refresh, quiet = !!pop;
+  useEffect(() => {
+    const list = noticesPoll.data;
+    if (!list) return;
+    const top = list.reduce((m, n) => Math.max(m, n.id), 0), seen = seenNotice.current;
+    seenNotice.current = Math.max(top, seen ?? 0);
+    if (seen == null) return;   // what was sent before this page opened is on the Alerts page, not in a toast
+    const fresh = list.filter((n) => n.id > seen);
+    if (!fresh.length) return;
+    setToasts((t) => [...fresh, ...t].slice(0, 3));
+    if (!quiet) beep();   // one window makes the sound, not every window that is open
+    refreshAlerts();
+  }, [noticesPoll.data, refreshAlerts, quiet]);
+  useEffect(() => { if (!toasts.length) return; const t = setTimeout(() => setToasts([]), 30_000); return () => clearTimeout(t); }, [toasts]);
+
+  // full screen: the charts alone, as many as are open
+  useEffect(() => {
+    const on = () => setFull(document.fullscreenElement === root.current);
+    document.addEventListener("fullscreenchange", on);
+    return () => document.removeEventListener("fullscreenchange", on);
+  }, []);
+  const toggleFull = () => {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else void root.current?.requestFullscreen?.().catch(() => setFlash("The browser did not allow full screen."));
+  };
+  const openWindow = (params: Record<string, string>, name: string, w: number, h: number) => {
+    const q = new URLSearchParams(window.location.search);
+    for (const k of ["pop", "s", "tf", "tab"]) q.delete(k);
+    for (const [k, v] of Object.entries(params)) q.set(k, v);
+    const path = window.location.pathname === "/terminal" ? "/terminal/window" : window.location.pathname;
+    if (!window.open(`${path}?${q}`, name, `popup=yes,width=${w},height=${h}`)) setFlash("The browser blocked the new window. Allow pop-ups for J and try again.");
+  };
+
+  // drawings: kept per symbol, loaded when a chart of that symbol opens, saved a moment after the last stroke
+  const loadedDraw = useRef(new Set<string>()), pendingDraw = useRef(new Map<string, Drawing[]>()), saveTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const openSymbols = useMemo(() => [...new Set(cells.slice(0, count).map((c) => c.symbol).filter((s): s is string => !!s))], [cells, count]);
+  const openRef = useRef(openSymbols); openRef.current = openSymbols;
+  const fetchDrawings = useCallback((list: string[], again: boolean) => {
+    for (const s of list) {
+      if (pendingDraw.current.has(s) || (!again && loadedDraw.current.has(s))) continue;
+      loadedDraw.current.add(s);
+      api.drawings(s).then((items) => { if (!pendingDraw.current.has(s)) setDrawn((d) => ({ ...d, [s]: items })); }).catch(() => { loadedDraw.current.delete(s); });
+    }
+  }, [api]);
+  const openKey = openSymbols.join(",");
+  useEffect(() => { if (linked && chartsOn) fetchDrawings(openRef.current, false); }, [linked, chartsOn, openKey, fetchDrawings]);
+  const flushDraw = useCallback((s: string) => {
+    const items = pendingDraw.current.get(s);
+    clearTimeout(saveTimers.current.get(s)); saveTimers.current.delete(s);
+    if (!items) return;
+    pendingDraw.current.delete(s);
+    api.saveDrawings(s, items).catch((e) => setFlash(e instanceof Error ? e.message : "The drawing was not saved."));
+  }, [api]);
+  const onDraw = (s: string | null, items: Drawing[]) => {
+    if (!s) return;
+    setDrawn((d) => ({ ...d, [s]: items }));
+    pendingDraw.current.set(s, items);
+    clearTimeout(saveTimers.current.get(s));
+    saveTimers.current.set(s, setTimeout(() => flushDraw(s), 700));
+  };
+  useEffect(() => {
+    const flushAll = () => { for (const s of Array.from(pendingDraw.current.keys())) flushDraw(s); };
+    // another window may have drawn on the same symbol: look again when this one is back in front
+    const again = () => { if (linked && chartsOn) fetchDrawings(openRef.current, true); };
+    window.addEventListener("pagehide", flushAll); window.addEventListener("focus", again);
+    return () => { window.removeEventListener("pagehide", flushAll); window.removeEventListener("focus", again); flushAll(); };
+  }, [flushDraw, fetchDrawings, linked, chartsOn]);
 
   const run = useCallback(async (fn: () => Promise<string>) => {
     setFlash(null);
@@ -117,9 +279,9 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
   }, [refresh]);
 
   const last = useMemo(() => commands.find((c) => c.id === lastId) ?? null, [commands, lastId]);
-  const sendDraft = async () => {
+  const sendDraft = async (lots: number) => {
     if (!symbol) return;
-    await run(() => api.order({ symbol, side: draft.side, type: draft.type, lots: draft.lots, price: draft.type === "market" ? null : draft.price, sl: draft.sl, tp: draft.tp }));
+    await run(() => api.order({ symbol, side: draft.side, type: draft.type, lots, price: draft.type === "market" ? null : draft.price, sl: draft.sl, tp: draft.tp }));
   };
   const modifyPos = (p: Position, sl: number | null, tp: number | null) => {
     const q = symbols.find((x) => x.s === p.symbol), now = q?.live ? (p.side === "buy" ? q.bid : q.ask) : null;
@@ -136,48 +298,55 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
   const cancelOrd = (o: PendingOrder) => void run(() => api.cancel(o.ticket));
   // Prices typed for one symbol mean nothing on another: every switch of chart clears them.
   const clearLevels = () => setDraft((d) => ({ ...d, price: null, sl: null, tp: null }));
-  const pick = (s: string) => { if (s !== symbol) clearLevels(); setSymbol(s); setShown(null); };
+  const setCell = (i: number, patch: Partial<Cell>) => setCells((cs) => cs.map((c, k) => (k === i ? { ...c, ...patch } : c)));
+  const pick = (s: string) => { if (s !== symbol) clearLevels(); setCell(active, { symbol: s }); setShown(null); };
+  const activate = (i: number) => { if (i === active) return; if (cells[i].symbol !== symbol) clearLevels(); setActiveIdx(i); setTool("none"); };
+  const changeLayout = (n: Layout) => { setLayout(n); if (activeIdx >= n) activate(0); };
 
-  // lines on the chart: this symbol's trades and orders, the ticket's draft, and changes still on their way to MT5
-  const lines = useMemo<ChartLine[]>(() => {
-    if (!symbol) return [];
-    const out: ChartLine[] = [], money = (dist: number, lots: number, sign: string) => { const m = moneyFor(sym, dist, lots); return m == null ? undefined : `${sign}${fmtMoney(m)}`; };
-    for (const p of positions.filter((x) => x.symbol === symbol)) {
+  // lines on each chart: that symbol's trades, orders and alerts, changes still on their way to MT5, and (on the
+  // chart being worked on) the ticket's draft
+  const draftLots = sizeOf(draft, sym, state?.settings?.max_lot, balance).lots ?? 0;
+  const cellLines = useMemo<ChartLine[][]>(() => cells.slice(0, count).map((cell, i) => {
+    const s = cell.symbol, q = symbols.find((x) => x.s === s);
+    if (!s) return [];
+    const out: ChartLine[] = [], money = (dist: number, lots: number, sign: string) => { const m = lots > 0 ? moneyFor(q, dist, lots) : null; return m == null ? undefined : `${sign}${fmtMoney(m)}`; };
+    for (const p of positions.filter((x) => x.symbol === s)) {
       const busy = commands.some((c) => c.ticket === p.ticket && isBusy(c));
       out.push({ id: `pos:${p.ticket}:open`, price: p.price_open, tone: "entry", label: `${p.side === "buy" ? "Buy" : "Sell"} ${p.volume}` });
       if (p.sl != null) out.push({ id: `pos:${p.ticket}:sl`, price: p.sl, tone: "sl", label: "Stop", draggable: own && !busy, note: money(p.sl - p.price_open, p.volume, (p.side === "buy" ? p.sl >= p.price_open : p.sl <= p.price_open) ? "+" : "-") });
       if (p.tp != null) out.push({ id: `pos:${p.ticket}:tp`, price: p.tp, tone: "tp", label: "Target", draggable: own && !busy, note: money(p.tp - p.price_open, p.volume, "+") });
     }
-    for (const o of orders.filter((x) => x.symbol === symbol)) {
+    for (const o of orders.filter((x) => x.symbol === s)) {
       const busy = commands.some((c) => c.ticket === o.ticket && isBusy(c)), side = o.type.startsWith("buy") ? "Buy" : "Sell";
       out.push({ id: `ord:${o.ticket}:price`, price: o.price, tone: "entry", label: `${side} ${o.type.includes("limit") ? "limit" : "stop"} ${o.volume}`, draggable: own && !busy });
       if (o.sl != null) out.push({ id: `ord:${o.ticket}:sl`, price: o.sl, tone: "sl", label: "Order stop", draggable: own && !busy });
       if (o.tp != null) out.push({ id: `ord:${o.ticket}:tp`, price: o.tp, tone: "tp", label: "Order target", draggable: own && !busy });
     }
-    for (const c of commands.filter((x) => x.symbol === symbol && x.kind === "modify" && isBusy(x))) {
+    for (const c of commands.filter((x) => x.symbol === s && x.kind === "modify" && isBusy(x))) {
       if (c.sl != null) out.push({ id: `cmd:${c.id}:sl`, price: c.sl, tone: "ghost", label: "Stop, sending" });
       if (c.tp != null) out.push({ id: `cmd:${c.id}:tp`, price: c.tp, tone: "ghost", label: "Target, sending" });
     }
-    if (own) {
-      const entry = draft.type === "market" ? (draft.side === "buy" ? sym?.ask : sym?.bid) ?? null : draft.price;
+    for (const a of alertList.filter((x) => x.symbol === s)) out.push({ id: `alert:${a.id}`, price: a.price, tone: "alert", label: "Alert", draggable: true, note: a.note ?? undefined });
+    if (own && i === active) {
+      const entry = draft.type === "market" ? (draft.side === "buy" ? q?.ask : q?.bid) ?? null : draft.price;
       if (draft.type !== "market" && draft.price != null) out.push({ id: "draft:price", price: draft.price, tone: "entry", label: `New ${draft.side} ${draft.type}`, draggable: true });
-      if (draft.sl != null) out.push({ id: "draft:sl", price: draft.sl, tone: "sl", label: "New stop", draggable: true, note: entry != null ? money(entry - draft.sl, draft.lots, "-") : undefined });
-      if (draft.tp != null) out.push({ id: "draft:tp", price: draft.tp, tone: "tp", label: "New target", draggable: true, note: entry != null ? money(draft.tp - entry, draft.lots, "+") : undefined });
+      if (draft.sl != null) out.push({ id: "draft:sl", price: draft.sl, tone: "sl", label: "New stop", draggable: true, note: entry != null ? money(entry - draft.sl, draftLots, "-") : undefined });
+      if (draft.tp != null) out.push({ id: "draft:tp", price: draft.tp, tone: "tp", label: "New target", draggable: true, note: entry != null ? money(draft.tp - entry, draftLots, "+") : undefined });
     }
     return out;
-  }, [symbol, positions, orders, commands, draft, sym, own]);
+  }), [cells, count, active, symbols, positions, orders, commands, alertList, draft, draftLots, own]);
 
-  const onMove = (id: string, price: number) => {
-    const [kind, ref, part] = id.split(":"), p = snapPrice(price, sym);
+  const onMove = (s: string | null) => (id: string, price: number) => {
+    const [kind, ref, part] = id.split(":"), p = snapPrice(price, symbols.find((x) => x.s === s));
     if (kind === "draft") { setDraft((d) => ({ ...d, [ref === "price" ? "price" : ref]: p })); return; }
+    if (kind === "alert") { api.alertMove(ref, p).then(refreshAlerts).catch((e) => setFlash(e instanceof Error ? e.message : "The alert was not moved.")); return; }
     const ticket = Number(ref);
-    if (kind === "pos") { const x = positions.find((q) => q.ticket === ticket); if (x) modifyPos(x, part === "sl" ? p : x.sl, part === "tp" ? p : x.tp); }
-    if (kind === "ord") { const x = orders.find((q) => q.ticket === ticket); if (x) modifyOrd(x, part === "sl" ? p : x.sl, part === "tp" ? p : x.tp, part === "price" ? p : null); }
+    if (kind === "pos") { const x = positions.find((v) => v.ticket === ticket); if (x) modifyPos(x, part === "sl" ? p : x.sl, part === "tp" ? p : x.tp); }
+    if (kind === "ord") { const x = orders.find((v) => v.ticket === ticket); if (x) modifyOrd(x, part === "sl" ? p : x.sl, part === "tp" ? p : x.tp, part === "price" ? p : null); }
   };
 
-  const toggleWatch = async (s: string) => {
-    try { await api.setWatch(watch.includes(s) ? watch.filter((w) => w !== s) : [...watch, s]); refresh(); } catch (e) { setFlash(e instanceof Error ? e.message : "Not saved."); }
-  };
+  const setWatch = async (list: string[]) => { try { await api.setWatch(list); refresh(); } catch (e) { setFlash(e instanceof Error ? e.message : "Not saved."); } };
+  const toggleWatch = (s: string) => setWatch(watch.includes(s) ? watch.filter((w) => w !== s) : [...watch, s]);
 
   // the scanner: fetch closed candles for each watched symbol on the chosen timeframe, three at a time, and look for shapes
   const scanRun = useRef(0);
@@ -200,12 +369,17 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
     await Promise.all([worker(), worker(), worker()]);
     if (scanRun.current === run) setScan((v) => ({ ...v, running: false, hits: hits.slice(), missing, at: Date.now() }));
   };
-  const openHit = (h: ScanHit) => { if (h.symbol !== symbol) clearLevels(); setSymbol(h.symbol); setTf(h.tf); setShown(h); };
-  // the shape is drawn only on the chart it was found on
-  const pattern = shown && shown.symbol === symbol && shown.tf === tf ? shown.pattern : null;
+  const openHit = (h: ScanHit) => { if (h.symbol !== symbol) clearLevels(); setCell(active, { symbol: h.symbol, tf: h.tf }); setShown(h); };
+  const openNotice = (n: Notice) => {
+    setToasts((t) => t.filter((x) => x.id !== n.id));
+    if (!n.symbol) return;
+    if (n.symbol !== symbol) clearLevels();
+    setCell(active, { symbol: n.symbol, ...(isTf(n.tf) ? { tf: n.tf } : {}) });
+  };
 
+  const frame = pop ? "h-dvh" : "min-h-full lg:h-full lg:min-h-0";
   if (error && !state) return <div className="p-6 text-[15px] text-muted" role="alert">{/no terminal access/i.test(error) ? "The terminal is not switched on for your account." : `Could not load the terminal: ${error}`}</div>;
-  if (!state) return <div className="grid h-full place-items-center text-[14px] text-muted">Loading the terminal…</div>;
+  if (!state) return <div className={`grid place-items-center text-[14px] text-muted ${pop ? "h-dvh" : "h-full"}`}>Loading the terminal…</div>;
   if (!state.linked) return <div className="jt mx-auto max-w-[720px] p-5"><LinkSteps api={api} online={false} account={undefined} onChanged={refresh} preview={previewCode} /></div>;
 
   const busyCount = commands.filter(isBusy).length;
@@ -213,75 +387,154 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
     ...(own ? [{ key: "trade" as const, label: "Trade", small: true }] : []),
     { key: "watchlist", label: "Watchlist", small: true },
     ...(own ? [{ key: "positions" as const, label: `Trades${positions.length ? ` ${positions.length}` : ""}` }, { key: "orders" as const, label: `Orders${orders.length ? ` ${orders.length}` : ""}` }, { key: "activity" as const, label: busyCount ? "Activity…" : "Activity" }] : []),
+    { key: "alerts", label: `Alerts${alertList.length ? ` ${alertList.length}` : ""}` },
     { key: "scanner", label: `Scanner${scan.hits.length ? ` ${scan.hits.length}` : ""}` },
     { key: "settings", label: own ? "Settings" : "Link MT5" },
   ];
-  const active = tabs.some((t) => t.key === tab) ? tab : own ? "positions" : "scanner";
-  const ticket = own ? <Ticket sym={sym} draft={draft} setDraft={setDraft} settings={state.settings} currency={currency} online={online} last={last} onSend={sendDraft} error={flash} /> : null;
-  const watchlist = <Watchlist symbols={symbols} watch={watch} current={symbol} hits={scan.hits} canEdit={own} onPick={(s) => { pick(s); }} onRemove={toggleWatch} onAdd={() => setPicker(true)} />;
-  const chartMessage = !symbol ? (own ? "Add a symbol to the watchlist to open its chart." : "Pick a symbol from the watchlist.") : bars.length ? null : loading ? "Asking MT5 for candles…" : barsError;
+  const tabOn = tabs.some((t) => t.key === tab) ? tab : own ? "positions" : "scanner";
+  const narrowOnly = panelOnly ? "" : "lg:hidden";   // the ticket and the watchlist have their own columns on a wide page
+  const ticket = own ? <Ticket sym={sym} draft={draft} setDraft={setDraft} settings={state.settings} currency={currency} balance={balance} online={online} last={last} onSend={sendDraft} error={flash} /> : null;
+  const watchlist = <Watchlist symbols={symbols} watch={watch} current={symbol} hits={scan.hits} canEdit={own} onPick={pick} onRemove={(s) => void toggleWatch(s)} onAdd={() => setPicker(true)} />;
+  const emptyText = own ? "Add a symbol to the watchlist to open its chart." : "Pick a symbol from the watchlist.";
+  const items = symbol ? drawn[symbol] ?? [] : [];
+  const alertHere = () => { if (symbol && sym?.bid != null) setSeed({ symbol, price: sym.bid, n: Date.now() }); setTab("alerts"); document.getElementById("jt-dock")?.scrollIntoView({ block: "nearest", behavior: "smooth" }); };
+  const gridShape = count === 1 ? "grid-cols-1 grid-rows-1" : count === 2 ? "grid-cols-1 grid-rows-2 @3xl:grid-cols-2 @3xl:grid-rows-1" : "grid-cols-2 grid-rows-2";
 
   return (
-    <div className="jt flex min-h-full flex-col lg:h-full lg:min-h-0">
-      <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-3 py-2">
+    <div ref={root} className={`jt flex flex-col bg-black ${full ? "h-full" : frame}`}>
+      <header className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-2 border-b border-border px-3 py-2">
         <div className="flex min-w-0 items-baseline gap-2">
-          <h1 className="truncate text-[17px] font-semibold tracking-[-0.01em]">{symbol ?? "Terminal"}</h1>
+          <h1 className="min-w-0 text-[17px] font-semibold tracking-[-0.01em]">
+            <Menu width={236} label={symbol ? `${symbol}: choose another symbol` : "Choose a symbol"} className="focus-ring flex max-w-full items-center gap-1 rounded-[7px] text-left"
+              button={<><span className="truncate">{symbol ?? "Terminal"}</span><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-muted" aria-hidden><path d="M2 3.5l3 3 3-3" /></svg></>}>
+              {(close) => (
+                <>
+                  {watch.length === 0 ? <p className="px-2.5 py-2 text-[13px] font-normal text-muted">The watchlist is empty.</p> : null}
+                  {watch.map((w) => { const q = symbols.find((x) => x.s === w); return (
+                    <button key={w} type="button" role="menuitemradio" aria-checked={w === symbol} onClick={() => { pick(w); close(); }}
+                      className={`focus-ring flex w-full items-center justify-between gap-3 rounded-[9px] px-2.5 py-2 text-left text-[14px] font-normal ${w === symbol ? "bg-surface-2" : "hover:bg-surface-2"}`}>
+                      <span className="truncate">{w}</span><span className="font-mono text-[12px] tabular text-muted">{fmtPrice(q?.bid, q?.digits)}</span></button>
+                  ); })}
+                  {own ? <button type="button" onClick={() => { close(); setPicker(true); }} className="focus-ring mt-1 w-full rounded-[9px] border-t border-border px-2.5 py-2 text-left text-[13px] font-normal text-muted hover:text-text">Add symbols…</button> : null}
+                </>
+              )}
+            </Menu>
+          </h1>
           {sym ? <span className="font-mono text-[13px] tabular text-muted"><span className={sym.live ? "text-text" : ""}>{fmtPrice(sym.bid, digits)}</span> / {fmtPrice(sym.ask, digits)}</span> : null}
         </div>
-        <div className="flex gap-0.5 overflow-x-auto [scrollbar-width:none]" role="group" aria-label="Timeframe">
-          {TIMEFRAMES.map((t) => <button key={t} type="button" aria-pressed={tf === t} onClick={() => setTf(t)} className={`focus-ring h-8 shrink-0 rounded-[9px] px-2 text-[13px] ${tf === t ? "bg-surface-2 text-text" : "text-muted hover:text-text"}`}>{t}</button>)}
-        </div>
-        <div className="relative" onKeyDown={(e) => { if (e.key === "Escape") setIndMenu(false); }}>
-          <button type="button" aria-expanded={indMenu} aria-haspopup="true" onClick={() => setIndMenu((v) => !v)} className="focus-ring h-8 rounded-[9px] border border-border px-2.5 text-[13px] text-text hover:bg-surface-2">Indicators{indicators.length ? ` ${indicators.length}` : ""}</button>
-          {indMenu ? (
-            <>
-              <button type="button" aria-label="Close indicators" className="fixed inset-0 z-20 cursor-default" onClick={() => setIndMenu(false)} />
-              <div className="absolute left-0 top-10 z-30 w-[200px] rounded-[12px] border border-border bg-surface p-1 shadow-[0_12px_40px_rgba(0,0,0,0.7)]">
-                {INDICATORS.map((i) => { const on = indicators.includes(i.key); return (
-                  <button key={i.key} type="button" role="menuitemcheckbox" aria-checked={on} onClick={() => setIndicators(on ? indicators.filter((k) => k !== i.key) : [...indicators, i.key])}
-                    className="focus-ring flex w-full items-center justify-between rounded-[9px] px-2.5 py-2 text-left text-[14px] hover:bg-surface-2"><span>{i.label}</span><span className={`text-[12px] ${on ? "text-buy" : "text-muted"}`}>{on ? "On" : i.pane ? "Own pane" : ""}</span></button>
-                ); })}
+        {chartsOn ? (
+          <>
+            <div className="flex gap-0.5 overflow-x-auto [scrollbar-width:none]" role="group" aria-label="Timeframe">
+              {TIMEFRAMES.map((t) => <button key={t} type="button" aria-pressed={tf === t} onClick={() => setCell(active, { tf: t })} className={`focus-ring h-8 shrink-0 rounded-[9px] px-2 text-[13px] ${tf === t ? "bg-surface-2 text-text" : "text-muted hover:text-text"}`}>{t}</button>)}
+            </div>
+            <Menu className={headBtn} button={`Indicators${indicators.length ? ` ${indicators.length}` : ""}`}>
+              {() => INDICATORS.map((i) => { const on = indicators.includes(i.key); return (
+                <button key={i.key} type="button" role="menuitemcheckbox" aria-checked={on} onClick={() => setIndicators(on ? indicators.filter((k) => k !== i.key) : [...indicators, i.key])}
+                  className="focus-ring flex w-full items-center justify-between rounded-[9px] px-2.5 py-2 text-left text-[14px] hover:bg-surface-2"><span>{i.label}</span><span className={`text-[12px] ${on ? "text-buy" : "text-muted"}`}>{on ? "On" : i.pane ? "Own pane" : ""}</span></button>
+              ); })}
+            </Menu>
+            <DrawTools tool={tool} onTool={setTool} color={color} onColor={setColor} count={items.length} onUndo={() => onDraw(symbol, items.slice(0, -1))} onClear={() => onDraw(symbol, [])} />
+            {!chartsOnly ? <button type="button" onClick={alertHere} disabled={!symbol} className={`${headBtn} disabled:opacity-40`}>Alert</button> : null}
+            <div className="flex items-center gap-0.5">
+              <div className="hidden items-center gap-0.5 md:flex" role="group" aria-label="Charts on screen">
+                {([1, 2, 4] as const).map((n) => (
+                  <button key={n} type="button" aria-pressed={layout === n} aria-label={n === 1 ? "One chart" : `${n} charts`} title={n === 1 ? "One chart" : `${n} charts`} onClick={() => changeLayout(n)} className={iconBtn(layout === n)}>
+                    <svg {...ico}>{n === 1 ? <rect x="2.5" y="3" width="11" height="10" rx="1.5" /> : n === 2 ? <><rect x="2.5" y="3" width="11" height="10" rx="1.5" /><path d="M8 3v10" /></> : <><rect x="2.5" y="3" width="11" height="10" rx="1.5" /><path d="M8 3v10M2.5 8h11" /></>}</svg>
+                  </button>
+                ))}
               </div>
-            </>
-          ) : null}
-        </div>
+              <button type="button" onClick={() => setShareIdx(active)} disabled={!symbol} aria-label="Share this chart as a picture" title="Share as a picture" className={`${iconBtn()} disabled:opacity-40`}>
+                <svg {...ico}><path d="M8 10V2.5M5.2 5L8 2.2 10.8 5M3 9.5v3a1 1 0 001 1h8a1 1 0 001-1v-3" /></svg>
+              </button>
+              <button type="button" onClick={() => openWindow({ pop: "chart", s: symbol ?? "", tf }, `jt-chart-${Date.now()}`, 1100, 720)} aria-label="Open this chart in a new window" title="New window" className={`${iconBtn()} hidden md:grid`}>
+                <svg {...ico}><rect x="2" y="5" width="9" height="8.5" rx="1.5" /><path d="M5.5 5V3.5a1 1 0 011-1H13a1 1 0 011 1V10a1 1 0 01-1 1h-2" /></svg>
+              </button>
+              {document.fullscreenEnabled ? (
+                <button type="button" onClick={toggleFull} aria-label={full ? "Leave full screen" : count > 1 ? `Show the ${count} charts on the full screen` : "Show the chart on the full screen"} title={full ? "Leave full screen" : "Full screen"} className={iconBtn(full)}>
+                  <svg {...ico}>{full ? <path d="M6 2.5V6H2.5M10 2.5V6h3.5M6 13.5V10H2.5M10 13.5V10h3.5" /> : <path d="M2.5 6V2.5H6M13.5 6V2.5H10M2.5 10v3.5H6M13.5 10v3.5H10" />}</svg>
+                </button>
+              ) : null}
+            </div>
+          </>
+        ) : null}
         <div className="ml-auto flex items-center gap-3 text-[13px]">
-          {own && state.account?.equity != null ? <span className="hidden text-muted sm:inline">Equity <span className="font-mono tabular text-text">{fmtMoney(state.account.equity, currency)}</span></span> : null}
+          {own && !chartsOnly && state.account?.equity != null ? <span className="hidden text-muted sm:inline">Equity <span className="font-mono tabular text-text">{fmtMoney(state.account.equity, currency)}</span></span> : null}
           <span className="flex items-center gap-1.5" role="status"><span className={`h-2 w-2 rounded-full ${online ? "bg-buy" : "bg-sell"}`} aria-hidden /><span className={online ? "text-muted" : "text-sell"}>{online ? (own ? "MT5 online" : "Live prices") : "MT5 offline"}</span></span>
         </div>
       </header>
       {!online ? <p className="shrink-0 border-b border-border bg-surface px-3 py-2 text-[13px] text-muted">{own ? "MT5 is not answering. Prices are frozen and no order can be sent until the EA is running again." : "The price feed is offline right now."}</p> : null}
-      {own && online && state.settings && !state.settings.trading_enabled ? (
+      {own && online && state.settings && !state.settings.trading_enabled && !chartsOnly ? (
         <p className="shrink-0 border-b border-border bg-surface px-3 py-2 text-[13px] text-muted">New trades from J are off. <button type="button" className="focus-ring rounded text-text underline decoration-border underline-offset-4" onClick={() => setTab("settings")}>Open settings</button> to switch them on.</p>
       ) : null}
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-        <aside className="hidden w-[224px] shrink-0 border-r border-border lg:block" aria-label="Watchlist">{watchlist}</aside>
+        {!chartsOnly && !panelOnly ? <aside className="hidden w-[224px] shrink-0 border-r border-border lg:block" aria-label="Watchlist">{watchlist}</aside> : null}
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="h-[52vh] min-h-[300px] shrink-0 lg:h-auto lg:min-h-0 lg:flex-1">
-            <Chart bars={bars} digits={digits} tick={tick} lines={lines} onMove={onMove} indicators={indicators} pattern={pattern} message={chartMessage} />
-          </div>
-          <section className="flex shrink-0 flex-col border-t border-border lg:h-[272px]" aria-label="Trades, orders and tools">
-            <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-border px-2 py-1.5 [scrollbar-width:none]" role="tablist">
-              {tabs.map((t) => <button key={t.key} type="button" role="tab" aria-selected={active === t.key} onClick={() => setTab(t.key)}
-                className={`focus-ring h-8 shrink-0 rounded-[9px] px-3 text-[13px] ${t.small ? "lg:hidden" : ""} ${active === t.key ? "bg-surface-2 text-text" : "text-muted hover:text-text"}`}>{t.label}</button>)}
+          {chartsOn ? (
+            <div className={`@container ${chartsOnly ? "min-h-0 flex-1" : `${count > 1 ? "h-[78vh]" : "h-[52vh]"} min-h-[300px] shrink-0 lg:h-auto lg:min-h-0 lg:flex-1`}`}>
+              <div className={`grid h-full gap-px bg-border ${gridShape}`}>
+                {cells.slice(0, count).map((cell, i) => {
+                  const q = symbols.find((x) => x.s === cell.symbol);
+                  return (
+                    <ChartCell key={i} api={api} cell={cell} linked={linked} sym={q} tail={tailFor(cell, i)} indicators={indicators} lines={cellLines[i] ?? []} onMove={onMove(cell.symbol)}
+                      pattern={shown && shown.symbol === cell.symbol && shown.tf === cell.tf ? shown.pattern : null}
+                      drawings={cell.symbol ? drawn[cell.symbol] ?? [] : []} onDraw={(next) => onDraw(cell.symbol, next)} tool={tool} color={color} onToolDone={() => setTool("none")}
+                      active={i === active} multi={count > 1} onActivate={() => activate(i)} emptyText={emptyText} sharing={shareIdx === i} onShareClose={() => setShareIdx(null)} />
+                  );
+                })}
+              </div>
             </div>
-            <div className="min-h-[220px] lg:min-h-0 lg:flex-1 lg:overflow-y-auto" role="tabpanel">
-              {active === "trade" ? <div className="mx-auto max-w-[420px] lg:hidden">{ticket}</div> : null}
-              {active === "watchlist" ? <div className="lg:hidden">{watchlist}</div> : null}
-              {active === "positions" ? <Positions positions={positions} symbols={symbols} commands={commands} currency={currency} canAct={online} onPick={pick} onModify={modifyPos} onClose={closePos} /> : null}
-              {active === "orders" ? <Orders orders={orders} symbols={symbols} commands={commands} canAct={online} onPick={pick} onModify={modifyOrd} onCancel={cancelOrd} /> : null}
-              {active === "activity" ? <Activity commands={commands} events={state.events ?? []} symbols={symbols} /> : null}
-              {active === "scanner" ? <Scanner scan={scan} count={watch.length} onTf={(t) => setScan((s) => ({ ...s, tf: t }))} onScan={startScan} onOpen={openHit} open={shown} /> : null}
-              {active === "settings" ? (own && state.settings
-                ? <SettingsPanel api={api} settings={state.settings} account={state.account} online={online} onChanged={refresh} />
-                : <div className="p-4"><LinkSteps api={api} online={false} account={undefined} onChanged={refresh} preview={previewCode} /><p className="mt-2 max-w-[60ch] text-[13px] text-muted">Until you link your own MT5 you see the shared price feed and can use the charts and the scanner. Trading needs your own link.</p></div>) : null}
-              {flash && active !== "trade" ? <p role="alert" className="mx-3 my-2 rounded-[12px] border border-sell/50 px-3 py-2 text-[13px] text-sell lg:hidden">{flash}</p> : null}
-            </div>
-          </section>
+          ) : null}
+          {!chartsOnly ? (
+            <section id="jt-dock" className={panelOnly ? "flex min-h-0 flex-1 flex-col" : "flex shrink-0 flex-col border-t border-border lg:h-[272px]"} aria-label="Trades, orders and tools">
+              <div className="flex shrink-0 items-center border-b border-border">
+                <div className="flex min-w-0 flex-1 gap-1 overflow-x-auto px-2 py-1.5 [scrollbar-width:none]" role="tablist">
+                  {tabs.map((t) => <button key={t.key} type="button" role="tab" aria-selected={tabOn === t.key} onClick={() => setTab(t.key)}
+                    className={`focus-ring h-8 shrink-0 rounded-[9px] px-3 text-[13px] ${t.small ? narrowOnly : ""} ${tabOn === t.key ? "bg-surface-2 text-text" : "text-muted hover:text-text"}`}>{t.label}</button>)}
+                </div>
+                {!pop ? (
+                  <button type="button" onClick={() => openWindow({ pop: "panel", tab: tabOn, s: symbol ?? "" }, "jt-panel", 820, 640)} aria-label="Open these panels in a new window" title="Panels in a new window" className={`${iconBtn()} mr-2 hidden md:grid`}>
+                    <svg {...ico}><rect x="2" y="5" width="9" height="8.5" rx="1.5" /><path d="M5.5 5V3.5a1 1 0 011-1H13a1 1 0 011 1V10a1 1 0 01-1 1h-2" /></svg>
+                  </button>
+                ) : null}
+              </div>
+              <div className={`min-h-[220px] ${panelOnly ? "min-h-0 flex-1 overflow-y-auto" : "lg:min-h-0 lg:flex-1 lg:overflow-y-auto"}`} role="tabpanel">
+                {tabOn === "trade" ? <div className={`mx-auto max-w-[420px] ${narrowOnly}`}>{ticket}</div> : null}
+                {tabOn === "watchlist" ? <div className={narrowOnly}>{watchlist}</div> : null}
+                {tabOn === "positions" ? <Positions positions={positions} symbols={symbols} commands={commands} currency={currency} canAct={online} onPick={pick} onModify={modifyPos} onClose={closePos} /> : null}
+                {tabOn === "orders" ? <Orders orders={orders} symbols={symbols} commands={commands} canAct={online} onPick={pick} onModify={modifyOrd} onCancel={cancelOrd} /> : null}
+                {tabOn === "activity" ? <Activity commands={commands} events={state.events ?? []} symbols={symbols} /> : null}
+                {tabOn === "alerts" ? <AlertsPanel api={api} data={alertsPoll.data} symbol={symbol} sym={sym} canAdd={!!sym?.live && sym.bid != null} onChanged={refreshAlerts} onPick={pick} seed={seed} /> : null}
+                {tabOn === "scanner" ? <Scanner scan={scan} count={watch.length} onTf={(t) => setScan((s) => ({ ...s, tf: t }))} onScan={startScan} onOpen={openHit} open={shown} /> : null}
+                {tabOn === "settings" ? (own && state.settings
+                  ? <SettingsPanel api={api} settings={state.settings} account={state.account} online={online} onChanged={refresh} />
+                  : <div className="p-4"><LinkSteps api={api} online={false} account={undefined} onChanged={refresh} preview={previewCode} /><p className="mt-2 max-w-[60ch] text-[13px] text-muted">Until you link your own MT5 you see the shared price feed and can use the charts and the scanner. Trading needs your own link.</p></div>) : null}
+                {flash && tabOn !== "trade" ? <p role="alert" className={`mx-3 my-2 rounded-[12px] border border-sell/50 px-3 py-2 text-[13px] text-sell ${own && !panelOnly ? "lg:hidden" : ""}`}>{flash}</p> : null}
+              </div>
+            </section>
+          ) : null}
         </div>
-        {own ? <aside className="hidden w-[292px] shrink-0 overflow-y-auto border-l border-border lg:block" aria-label="Order ticket">{ticket}</aside> : null}
+        {own && !chartsOnly && !panelOnly ? <aside className="hidden w-[292px] shrink-0 overflow-y-auto border-l border-border lg:block" aria-label="Order ticket">{ticket}</aside> : null}
       </div>
-      <SymbolPicker open={picker} onClose={() => setPicker(false)} api={api} watch={watch} onToggle={toggleWatch} />
+      {toasts.length || (flash && chartsOnly) ? (
+        <div className="fixed bottom-20 right-3 z-40 flex w-[min(340px,calc(100vw-24px))] flex-col gap-2">
+          {flash && chartsOnly ? (
+            <div role="alert" className="flex items-start gap-2 rounded-[12px] border border-sell/50 bg-surface px-3 py-2.5 shadow-[0_12px_40px_rgba(0,0,0,0.7)]">
+              <p className="min-w-0 flex-1 text-[13px] text-sell">{flash}</p>
+              <button type="button" onClick={() => setFlash(null)} className="focus-ring rounded-md text-[12px] text-muted hover:text-text">Close</button>
+            </div>
+          ) : null}
+          {toasts.map((n) => (
+            <div key={n.id} role="status" className="flex items-start gap-2 rounded-[12px] border border-[#e8c468]/60 bg-surface px-3 py-2.5 shadow-[0_12px_40px_rgba(0,0,0,0.7)]">
+              <button type="button" onClick={() => openNotice(n)} className="focus-ring min-w-0 flex-1 rounded-md text-left">
+                <span className="block text-[14px] text-text">{n.title}</span>
+                <span className="block break-words text-[13px] leading-snug text-muted">{n.body}</span>
+              </button>
+              <button type="button" onClick={() => setToasts((t) => t.filter((x) => x.id !== n.id))} className="focus-ring rounded-md text-[12px] text-muted hover:text-text">Close</button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      <SymbolPicker open={picker} onClose={() => setPicker(false)} api={api} watch={watch} onToggle={(s) => void toggleWatch(s)} onSet={(list) => void setWatch(list)} />
     </div>
   );
 }

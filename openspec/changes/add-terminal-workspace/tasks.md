@@ -1,0 +1,12 @@
+# Tasks
+- [x] 1. Database: watchers per chart, tails for several charts, drawings, alerts, pattern watches, notices, Alerts channel
+- [x] 2. Edge function `terminal-alerts` (send notices, scan patterns) and its cron
+- [x] 3. EA: all broker symbols, show a symbol on request, prices while alerts are active
+- [x] 4. Chart: drawing layer, coordinates API, picture of the chart
+- [x] 5. Page: 1/2/4 layout, full screen, windows for charts and panels
+- [x] 6. Page: alerts (chart line, list, members switch), pattern alert timeframes, Alerts page
+- [x] 7. Page: add FX, gold and oil in one go
+- [x] 8. Share as post or story
+- [x] 9. Tests (SQL assertions, unit tests), render at 360 / 768 / 1440, docs
+- [x] 10. Risk in percent of the balance in the order ticket
+- [ ] 11. Owner: compile the EA (1.10), demo checklist in docs/terminal.md; say "deploy" for the migrations, `terminal-alerts` and the web app

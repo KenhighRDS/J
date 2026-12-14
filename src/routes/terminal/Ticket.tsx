@@ -1,10 +1,22 @@
 // The order ticket, and the strip that shows what happened to the last order: waiting, at MT5, filled or refused.
 import { useEffect, useState } from "react";
-import { entryProblem, fmtMoney, fmtPrice, moneyFor, rMultiple, snapLots, snapPrice, statusView, type Command, type SymbolInfo } from "../../lib/terminal/math";
+import { entryProblem, fmtMoney, fmtPrice, lotsForRisk, moneyFor, rMultiple, snapLots, snapPrice, statusView, type Command, type SymbolInfo } from "../../lib/terminal/math";
 import type { Settings } from "../../lib/terminal/api";
 
-export type Draft = { side: "buy" | "sell"; type: "market" | "limit" | "stop"; lots: number; price: number | null; sl: number | null; tp: number | null };
-export const emptyDraft: Draft = { side: "buy", type: "market", lots: 0.01, price: null, sl: null, tp: null };
+export type Draft = {
+  side: "buy" | "sell"; type: "market" | "limit" | "stop"; lots: number; price: number | null; sl: number | null; tp: number | null;
+  /** how the size is chosen: typed lots, or a share of the balance that the stop may cost */
+  mode: "lots" | "risk"; riskPct: number;
+};
+export const emptyDraft: Draft = { side: "buy", type: "market", lots: 0.01, price: null, sl: null, tp: null, mode: "lots", riskPct: 1 };
+
+/** The lots this ticket would send. With "risk" they come from the balance, the entry and the stop; `why` says what is missing. */
+export function sizeOf(draft: Draft, sym: SymbolInfo | undefined, maxLot: number | null | undefined, balance: number | null | undefined): { lots: number | null; why: string | null } {
+  if (draft.mode === "lots") return { lots: draft.lots, why: null };
+  const entry = draft.type === "market" ? (draft.side === "buy" ? sym?.ask : sym?.bid) ?? null : draft.price;
+  const r = lotsForRisk({ balance, pct: draft.riskPct, entry, sl: draft.sl, sym, maxLot });
+  return { lots: r.lots, why: r.why };
+}
 
 const seg = (on: boolean) => `focus-ring h-9 flex-1 rounded-[10px] text-[13px] ${on ? "bg-surface-2 text-text" : "text-muted hover:text-text"}`;
 
@@ -44,23 +56,27 @@ export function StatusStrip({ command, digits }: { command: Command; digits: num
   );
 }
 
-export function Ticket({ sym, draft, setDraft, settings, currency, online, last, onSend, error }: {
+export function Ticket({ sym, draft, setDraft, settings, currency, balance, online, last, onSend, error }: {
   sym: SymbolInfo | undefined; draft: Draft; setDraft: (d: Draft) => void; settings: Settings | undefined; currency: string | null | undefined;
-  online: boolean; last: Command | null; onSend: () => Promise<void>; error: string | null;
+  balance: number | null | undefined; online: boolean; last: Command | null; onSend: (lots: number) => Promise<void>; error: string | null;
 }) {
   // The confirm step belongs to one exact order. Anything that changes the order (another chart, a line dragged
   // on the chart, a new lot size) makes it a different order, and the button goes back to its first step.
-  const [armedFor, setArmedFor] = useState<string | null>(null);
-  const orderKey = `${sym?.s}|${draft.side}|${draft.type}|${draft.lots}|${draft.price}|${draft.sl}|${draft.tp}`;
-  const armed = armedFor === orderKey;
-  const setArmed = (on: boolean) => setArmedFor(on ? orderKey : null);
+  // With "risk" the lots follow the price, so the confirm step holds the lots it showed when it was armed.
+  const [armedFor, setArmedFor] = useState<{ key: string; lots: number } | null>(null);
+  const byRisk = draft.mode === "risk";
+  const size = sizeOf(draft, sym, settings?.max_lot, balance);
+  const orderKey = `${sym?.s}|${draft.side}|${draft.type}|${byRisk ? `risk ${draft.riskPct}` : draft.lots}|${draft.price}|${draft.sl}|${draft.tp}`;
+  const armed = armedFor?.key === orderKey;
+  const lots = armed ? armedFor.lots : size.lots ?? 0;
+  const setArmed = (on: boolean) => setArmedFor(on && size.lots != null ? { key: orderKey, lots: size.lots } : null);
   const [busy, setBusy] = useState(false);
   const digits = sym?.digits ?? 2, tick = sym?.tick_size || 1 / 10 ** digits;
   const market = draft.side === "buy" ? sym?.ask : sym?.bid;
   const entry = draft.type === "market" ? market ?? null : draft.price;
-  const problem = !online ? "MT5 is offline." : !settings?.trading_enabled ? "Trading from J is switched off." : entryProblem({ ...draft, sym, maxLot: settings?.max_lot ?? null });
-  const risk = entry != null && draft.sl != null ? moneyFor(sym, entry - draft.sl, draft.lots) : null;
-  const reward = entry != null && draft.tp != null ? moneyFor(sym, draft.tp - entry, draft.lots) : null;
+  const problem = !online ? "MT5 is offline." : !settings?.trading_enabled ? "Trading from J is switched off." : (byRisk && size.why) || entryProblem({ ...draft, lots, sym, maxLot: settings?.max_lot ?? null });
+  const risk = entry != null && draft.sl != null && lots > 0 ? moneyFor(sym, entry - draft.sl, lots) : null;
+  const reward = entry != null && draft.tp != null && lots > 0 ? moneyFor(sym, draft.tp - entry, lots) : null;
   const r = entry != null ? rMultiple(draft.side, entry, draft.sl, draft.tp) : null;
   const set = (p: Partial<Draft>) => { setArmed(false); setDraft({ ...draft, ...p }); };
   // the confirm step lapses by itself: an armed button must not sit there waiting for a stray click
@@ -73,10 +89,12 @@ export function Ticket({ sym, draft, setDraft, settings, currency, online, last,
   const send = async () => {
     if (problem) return;
     if (!armed) { setArmed(true); return; }
+    const sendLots = armedFor.lots;
     setArmed(false); setBusy(true);
-    try { await onSend(); } finally { setBusy(false); }
+    try { await onSend(sendLots); } finally { setBusy(false); }
   };
-  const what = `${draft.side === "buy" ? "Buy" : "Sell"} ${draft.lots} ${sym?.s ?? ""}${draft.type === "market" ? "" : ` ${draft.type}`}`;
+  const pctStep = (d: number) => set({ riskPct: Math.min(10, Math.max(0.05, Number((draft.riskPct + d).toFixed(2)))) });
+  const what = `${draft.side === "buy" ? "Buy" : "Sell"} ${lots > 0 ? lots : ""} ${sym?.s ?? ""}${draft.type === "market" ? "" : ` ${draft.type}`}`;
   const lotStep = sym?.vol_step || 0.01;
   return (
     <div className="flex flex-col gap-3 p-3">
@@ -98,13 +116,28 @@ export function Ticket({ sym, draft, setDraft, settings, currency, online, last,
       </div>
       <div className="grid grid-cols-2 gap-2">
         <div>
-          <span className="mb-1 block text-[12px] text-muted">Lots</span>
-          <div className="flex h-10 items-center rounded-[10px] border border-border bg-surface-2">
-            <button type="button" aria-label="Fewer lots" onClick={() => set({ lots: snapLots(draft.lots - lotStep, sym, settings?.max_lot) })} className="focus-ring grid h-full w-9 place-items-center rounded-l-[10px] text-muted hover:text-text">−</button>
-            <input aria-label="Lots" inputMode="decimal" value={draft.lots} onChange={(e) => { const v = Number(e.target.value.replace(",", ".")); if (Number.isFinite(v)) set({ lots: v }); }}
-              onBlur={() => set({ lots: snapLots(draft.lots, sym, settings?.max_lot) })} className="h-full min-w-0 flex-1 bg-transparent text-center font-mono text-[14px] tabular outline-none" />
-            <button type="button" aria-label="More lots" onClick={() => set({ lots: snapLots(draft.lots + lotStep, sym, settings?.max_lot) })} className="focus-ring grid h-full w-9 place-items-center rounded-r-[10px] text-muted hover:text-text">+</button>
-          </div>
+          <span className="mb-1 flex items-center gap-2 text-[12px]" role="group" aria-label="Size by">
+            {(["lots", "risk"] as const).map((m) => (
+              <button key={m} type="button" aria-pressed={draft.mode === m} onClick={() => set({ mode: m })}
+                className={`focus-ring rounded-[5px] ${draft.mode === m ? "text-text" : "text-muted underline decoration-border underline-offset-4 hover:text-text"}`}>{m === "lots" ? "Lots" : "Risk %"}</button>
+            ))}
+          </span>
+          {byRisk ? (
+            <div className="flex h-10 items-center rounded-[10px] border border-border bg-surface-2">
+              <button type="button" aria-label="Less risk" onClick={() => pctStep(-0.25)} className="focus-ring grid h-full w-9 place-items-center rounded-l-[10px] text-muted hover:text-text">−</button>
+              <input aria-label="Risk in percent of the balance" inputMode="decimal" value={draft.riskPct} onChange={(e) => { const v = Number(e.target.value.replace(",", ".")); if (Number.isFinite(v) && v >= 0) set({ riskPct: v }); }}
+                className="h-full min-w-0 flex-1 bg-transparent text-center font-mono text-[14px] tabular outline-none" />
+              <span className="pr-1 text-[13px] text-muted" aria-hidden>%</span>
+              <button type="button" aria-label="More risk" onClick={() => pctStep(0.25)} className="focus-ring grid h-full w-9 place-items-center rounded-r-[10px] text-muted hover:text-text">+</button>
+            </div>
+          ) : (
+            <div className="flex h-10 items-center rounded-[10px] border border-border bg-surface-2">
+              <button type="button" aria-label="Fewer lots" onClick={() => set({ lots: snapLots(draft.lots - lotStep, sym, settings?.max_lot) })} className="focus-ring grid h-full w-9 place-items-center rounded-l-[10px] text-muted hover:text-text">−</button>
+              <input aria-label="Lots" inputMode="decimal" value={draft.lots} onChange={(e) => { const v = Number(e.target.value.replace(",", ".")); if (Number.isFinite(v)) set({ lots: v }); }}
+                onBlur={() => set({ lots: snapLots(draft.lots, sym, settings?.max_lot) })} className="h-full min-w-0 flex-1 bg-transparent text-center font-mono text-[14px] tabular outline-none" />
+              <button type="button" aria-label="More lots" onClick={() => set({ lots: snapLots(draft.lots + lotStep, sym, settings?.max_lot) })} className="focus-ring grid h-full w-9 place-items-center rounded-r-[10px] text-muted hover:text-text">+</button>
+            </div>
+          )}
         </div>
         {draft.type === "market"
           ? <div><span className="mb-1 block text-[12px] text-muted">Entry</span><div className="flex h-10 items-center rounded-[10px] border border-border px-3 text-[14px] text-muted">At market</div></div>
@@ -120,9 +153,11 @@ export function Ticket({ sym, draft, setDraft, settings, currency, online, last,
           {draft.tp == null ? <button type="button" className="focus-ring rounded-md text-muted underline decoration-border underline-offset-4 hover:text-text" onClick={() => set({ tp: snapPrice(entry * (draft.side === "buy" ? 1.01 : 0.99), sym) })}>Put a target on the chart</button> : null}
         </div>
       ) : null}
-      <p className="min-h-[18px] text-[12px] text-muted">
-        {risk != null ? <>Risk <span className="font-mono tabular text-text">{fmtMoney(risk, currency)}</span></> : "No stop: the risk is open."}
-        {r != null ? <>, reward <span className="font-mono tabular text-text">{r.toFixed(2)}R</span></> : null}
+      <p className="min-h-[18px] text-[12px] leading-relaxed text-muted">
+        {byRisk && size.lots != null && risk != null ? <><span className="font-mono tabular text-text">{lots} lots</span> risks <span className="font-mono tabular text-text">{fmtMoney(risk, currency)}</span>{balance ? <>, {((risk / balance) * 100).toFixed(2)}% of the balance</> : null}</>
+          : byRisk ? null
+          : risk != null ? <>Risk <span className="font-mono tabular text-text">{fmtMoney(risk, currency)}</span>{balance ? <> ({((risk / balance) * 100).toFixed(2)}% of the balance)</> : null}</> : "No stop: the risk is open."}
+        {r != null && (!byRisk || size.lots != null) ? <>, reward <span className="font-mono tabular text-text">{r.toFixed(2)}R</span></> : null}
       </p>
       <button type="button" disabled={!!problem || busy} onClick={send}
         className={`focus-ring h-12 rounded-[14px] text-[15px] font-medium transition-colors disabled:opacity-40 ${armed ? "bg-text text-black" : draft.side === "buy" ? "bg-buy text-black" : "bg-sell text-white"}`}>

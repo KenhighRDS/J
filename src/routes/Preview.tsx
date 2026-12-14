@@ -16,9 +16,11 @@ import { PromoSignalShots } from "../components/PromoCard";
 import { combineBacktests, type BacktestSummary } from "../lib/backtest";
 import type { Profile, Receipt, Signal, WannCall } from "../lib/types";
 import { StocksPreview, isStocksPreview } from "./PreviewStocks";
+import { AlertInbox } from "./AlertInbox";
 import { TjrPreview, isTjrPreview } from "./PreviewTjr";
 // loaded on demand so the terminal (charts, EA source) stays out of the main bundle, as it does in the app itself
 const TerminalPreview = import.meta.env.DEV ? lazy(() => import("./terminal/PreviewTerminal")) : () => null;   // never built into a release
+const DrawPreview = import.meta.env.DEV ? lazy(() => import("./terminal/PreviewDraw")) : () => null;   // drawing on the chart and the picture of it; never built into a release
 
 const profile: Profile = { id: "u", email: "wolf@example.com", name: "Wolf", role: "admin", status: "active", balance: 10000, balance_currency: "USD", risk_pct: 1, balance_source: "manual", last_seen: null, created_at: "" };
 
@@ -65,6 +67,18 @@ export function Preview() {
   if (isTjrPreview(pathname)) return <TjrPreview />;
   // /__preview/terminal?state=live|fresh|viewer|offline|empty : the terminal on a pretend MT5 (drawn prices, not market data)
   if (pathname === "/__preview/terminal") return <Suspense fallback={null}><TerminalPreview mode={params.get("state") ?? "live"} /></Suspense>;
+  // /__preview/draw?bars=0&live=1 : a chart to draw on and share (drawn prices, not market data)
+  // /__preview/alerts?empty=1 : what the terminal sent (made-up rows)
+  if (pathname === "/__preview/alerts") {
+    const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+    const rows = params.get("empty") === "1" ? [] : [
+      { id: 3, kind: "price" as const, symbol: "XAUUSD", tf: null, title: "XAUUSD is up at 2431.50", body: "Break of the range high. Price now 2431.62.", at: ago(4) },
+      { id: 2, kind: "pattern" as const, symbol: "EURUSD", tf: "H4", title: "EURUSD H4: ascending triangle", body: "Forming, 2.4 ATR tall. Found on closed candles.", at: ago(95) },
+      { id: 1, kind: "pattern" as const, symbol: "GBPUSD", tf: "H1", title: "GBPUSD H1: head and shoulders", body: "Broke down through the neckline.", at: ago(60 * 26) },
+    ];
+    return <div className="app-frame"><div className="scroll-area"><AlertInbox load={async () => rows} /></div></div>;
+  }
+  if (pathname === "/__preview/draw") return <Suspense fallback={null}><DrawPreview /></Suspense>;
   if (pathname === "/__preview/wann") return <div className="app-frame"><div className="scroll-area"><div className="mx-auto w-full max-w-2xl pb-6"><PageTitle right={<WannBadge />}>Wann</PageTitle><WannGallery rows={wannRows(Number(params.get("min") ?? 85))} now={Date.now()} /></div></div></div>;
   if (pathname === "/__preview/backtest") return <div className="app-frame"><div className="scroll-area"><div className="mx-auto w-full max-w-md pb-6"><PageTitle>Admin</PageTitle><div className="px-4"><Backtest initial={params.get("two") === "1" ? [backtest, backtestJpy] : [backtest]} /></div></div></div></div>;
   if (pathname === "/__preview/signal-shots") {

@@ -56,10 +56,10 @@ create table public.terminal_settings (
 create table public.terminal_watchers (
   link_id uuid not null references public.terminal_links(id) on delete cascade,
   user_id uuid not null references public.profiles(id) on delete cascade,
-  symbol  text,
-  tf      text,
+  symbol  text not null default '',   -- '' = the page is open with no chart in particular
+  tf      text not null default '',
   until   timestamptz not null,
-  primary key (link_id, user_id)
+  primary key (link_id, user_id, symbol, tf)   -- one row per open chart: several charts and several windows each count
 );
 
 create table public.terminal_symbols (
@@ -226,10 +226,34 @@ language sql security definer set search_path = public as $$
    where link_id = p_link and status = 'sent' and sent_at <= now() - interval '30 seconds';
 $$;
 
+/** Symbols whose prices are wanted even when no page is open. Nothing here; the alerts migration fills it in. */
+create or replace function public.terminal_extra_symbols(p_link uuid) returns text[]
+language sql stable security definer set search_path = public as $$ select '{}'::text[] $$;
+
+/** Ask MT5 for a fresh set of candles when what J has is missing, too short or older than p_max_age. True while the
+    answer is still on its way. A link keeps at most 300 charts: the one asked for longest ago makes room. */
+create or replace function public.terminal_request_bars(p_link uuid, p_symbol text, p_tf text, p_count integer, p_max_age interval) returns boolean
+language plpgsql security definer set search_path = public as $$
+declare rq public.terminal_bar_requests%rowtype; old record;
+begin
+  select * into rq from public.terminal_bar_requests where link_id = p_link and symbol = p_symbol and tf = p_tf;
+  if found and not (rq.served_at is not null and rq.served_at >= rq.requested_at and (rq.served_at < now() - p_max_age or rq.bars < p_count)) then
+    return rq.served_at is null or rq.served_at < rq.requested_at;
+  end if;
+  if not found and (select count(*) from public.terminal_bar_requests where link_id = p_link) >= 300 then
+    select symbol, tf into old from public.terminal_bar_requests where link_id = p_link order by requested_at limit 1;
+    delete from public.terminal_bars where link_id = p_link and symbol = old.symbol and tf = old.tf;
+    delete from public.terminal_bar_requests where link_id = p_link and symbol = old.symbol and tf = old.tf;
+  end if;
+  insert into public.terminal_bar_requests (link_id, symbol, tf, bars) values (p_link, p_symbol, p_tf, p_count)
+  on conflict (link_id, symbol, tf) do update set bars = greatest(excluded.bars, public.terminal_bar_requests.bars), requested_at = now();
+  return true;
+end $$;
+
 -- ---------- the EA ----------
 -- One call does everything: store what MT5 reports, then answer with settings and the commands to run.
 -- The answer is plain text, records split by ';' and fields by '|' (trivial to read in MQL5, nothing to escape):
---   cfg|watching|poll_ms|trading|max_lot|max_positions|daily_loss|trail|scope|atr_period|atr_tf|atr_mult|start_atr|step_atr
+--   cfg|watching|poll_ms|trading|max_lot|max_positions|daily_loss|trail|scope|atr_period|atr_tf|atr_mult|start_atr|step_atr|quotes_always
 --   w|SYMBOL,SYMBOL,...            quotes wanted
 --   f|SYMBOL|TF                    an open chart: send its last bars every time
 --   b|SYMBOL|TF|COUNT              candles wanted
@@ -239,13 +263,18 @@ language plpgsql security definer set search_path = public, extensions as $$
 declare
   lk public.terminal_links%rowtype; st public.terminal_settings%rowtype;
   a jsonb := coalesce(p -> 'acct', '{}'::jsonb); b jsonb; r record;
-  watching boolean; res text; syms text;
+  watching boolean; res text; syms text; extra text[];
 begin
   if p_key is null or length(p_key) < 20 then return 'err|key'; end if;
   select * into lk from public.terminal_links where key_hash = public.hash_key(p_key);
   if not found then return 'err|key'; end if;
   if not (public.has_channel(lk.user_id, 'terminal') and exists (select 1 from public.profiles where id = lk.user_id and status = 'active')) then return 'err|access'; end if;
 
+  -- MT5 was switched to another account: an order meant for the first one must not land on the second
+  if lk.account_login is not null and a ->> 'login' is not null and a ->> 'login' <> lk.account_login then
+    update public.terminal_commands set status = 'expired', done_at = now(), message = 'MT5 was switched to another account. Nothing was sent to the broker.'
+     where link_id = lk.id and status = 'queued';
+  end if;
   update public.terminal_links set last_sync = now(),
     account_login = coalesce(a ->> 'login', account_login), server = coalesce(a ->> 'server', server), company = coalesce(a ->> 'company', company),
     currency = coalesce(a ->> 'cur', currency), balance = coalesce((a ->> 'bal')::numeric, balance), equity = coalesce((a ->> 'eq')::numeric, equity),
@@ -333,20 +362,23 @@ begin
   select * into st from public.terminal_settings where link_id = lk.id;
   delete from public.terminal_watchers where link_id = lk.id and until <= now();
   watching := exists (select 1 from public.terminal_watchers where link_id = lk.id);
+  extra := coalesce(public.terminal_extra_symbols(lk.id), '{}');
 
   res := concat_ws('|', 'cfg', watching::int, case when watching then 500 else 3000 end, st.trading_enabled::int, st.max_lot, st.max_positions, st.daily_loss_limit,
-                   st.trail_enabled::int, case st.trail_scope when 'all' then 1 else 0 end, st.trail_atr_period, st.trail_atr_tf, st.trail_atr_mult, st.trail_start_atr, st.trail_step_atr);
+                   st.trail_enabled::int, case st.trail_scope when 'all' then 1 else 0 end, st.trail_atr_period, st.trail_atr_tf, st.trail_atr_mult, st.trail_start_atr, st.trail_step_atr,
+                   (cardinality(extra) > 0)::int);   -- 1 = send prices even when no page is open (an alert is waiting on them)
 
   -- quotes wanted: the watchlist, plus every symbol with an open trade or a pending order
   select string_agg(distinct x, ',') into syms from (
     select unnest(st.watch) as x
     union select symbol from public.terminal_positions where link_id = lk.id
     union select symbol from public.terminal_orders where link_id = lk.id
-    union select symbol from public.terminal_watchers where link_id = lk.id and symbol is not null) q
+    union select symbol from public.terminal_watchers where link_id = lk.id and symbol <> ''
+    union select unnest(extra)) q
   where public.terminal_symbol_ok(x);
   if syms is not null then res := res || ';w|' || syms; end if;
 
-  for r in select distinct symbol, tf from public.terminal_watchers where link_id = lk.id and symbol is not null and public.terminal_symbol_ok(symbol) and public.terminal_tf_ok(tf) limit 6 loop
+  for r in select distinct symbol, tf from public.terminal_watchers where link_id = lk.id and symbol <> '' and public.terminal_symbol_ok(symbol) and public.terminal_tf_ok(tf) limit 8 loop
     res := res || ';f|' || r.symbol || '|' || r.tf;
   end loop;
   for r in select symbol, tf, bars from public.terminal_bar_requests where link_id = lk.id and (served_at is null or served_at < requested_at) order by requested_at limit 2 loop
@@ -399,8 +431,8 @@ begin
   own := public.terminal_own_link(); feed := public.terminal_feed_link();
   if feed is null then return jsonb_build_object('linked', false, 'own', false); end if;
   if p_symbol is not null and not (public.terminal_symbol_ok(p_symbol) and public.terminal_tf_ok(p_tf) and public.terminal_listed(feed, p_symbol)) then p_symbol := null; p_tf := null; end if;
-  insert into public.terminal_watchers (link_id, user_id, symbol, tf, until) values (feed, auth.uid(), p_symbol, p_tf, now() + interval '8 seconds')
-  on conflict (link_id, user_id) do update set symbol = excluded.symbol, tf = excluded.tf, until = excluded.until;
+  insert into public.terminal_watchers (link_id, user_id, symbol, tf, until) values (feed, auth.uid(), coalesce(p_symbol, ''), coalesce(p_tf, ''), now() + interval '8 seconds')
+  on conflict (link_id, user_id, symbol, tf) do update set until = excluded.until;
   if own is not null then perform public.terminal_expire(own); end if;
 
   select * into lk from public.terminal_links where id = feed;
@@ -434,21 +466,14 @@ end $$;
 /** Candles for a chart, oldest first, as [t,o,h,l,c,v]. Asks MT5 for a fresh set when what J has is missing or stale. */
 create or replace function public.terminal_candles(p_symbol text, p_tf text, p_count integer default 500) returns jsonb
 language plpgsql security definer set search_path = public as $$
-declare feed uuid; rq public.terminal_bar_requests%rowtype; n integer := least(greatest(coalesce(p_count, 500), 50), 1500); pending boolean;
+declare feed uuid; n integer := least(greatest(coalesce(p_count, 500), 50), 1500); pending boolean;
 begin
   if not public.terminal_ok() then raise exception 'no terminal access' using errcode = '42501'; end if;
   if not (public.terminal_symbol_ok(p_symbol) and public.terminal_tf_ok(p_tf)) then raise exception 'unknown symbol or timeframe' using errcode = 'P0001'; end if;
   feed := public.terminal_feed_link();
   if feed is null then return jsonb_build_object('bars', '[]'::jsonb, 'pending', false, 'linked', false); end if;
   if not public.terminal_listed(feed, p_symbol) then raise exception '% is not in the Market Watch of the linked MT5.', p_symbol using errcode = 'P0001'; end if;
-  select * into rq from public.terminal_bar_requests where link_id = feed and symbol = p_symbol and tf = p_tf;
-  if not found or (rq.served_at is not null and rq.served_at >= rq.requested_at and (rq.served_at < now() - interval '60 seconds' or rq.bars < n)) then
-    insert into public.terminal_bar_requests (link_id, symbol, tf, bars) values (feed, p_symbol, p_tf, n)
-    on conflict (link_id, symbol, tf) do update set bars = greatest(excluded.bars, public.terminal_bar_requests.bars), requested_at = now();
-    pending := true;
-  else
-    pending := rq.served_at is null or rq.served_at < rq.requested_at;
-  end if;
+  pending := public.terminal_request_bars(feed, p_symbol, p_tf, n, interval '60 seconds');
   return jsonb_build_object('linked', true, 'pending', pending,
     'bars', coalesce((select jsonb_agg(jsonb_build_array(t, o, h, l, c, v) order by t)
       from (select t, o, h, l, c, v from public.terminal_bars where link_id = feed and symbol = p_symbol and tf = p_tf order by t desc limit n) x), '[]'::jsonb));
@@ -527,6 +552,14 @@ begin
   open_n := (select count(*) from public.terminal_positions where link_id = lid) + (select count(*) from public.terminal_orders where link_id = lid)
           + (select count(*) from public.terminal_commands where link_id = lid and kind in ('market', 'pending') and status in ('queued', 'sent'));
   if open_n >= st.max_positions then raise exception 'You are at your limit of % open trades.', st.max_positions using errcode = 'P0001'; end if;
+  -- A netting account merges every order on a symbol into one position, so the count above never grows there:
+  -- the position itself is capped at (largest order x most open trades), orders on their way included.
+  if not coalesce((select hedging from public.terminal_links where id = lid), true)
+     and coalesce((select sum(volume) from public.terminal_positions where link_id = lid and symbol = p_symbol and side = p_side), 0)
+       + coalesce((select sum(volume) from public.terminal_commands where link_id = lid and kind in ('market', 'pending') and symbol = p_symbol and side = p_side and status in ('queued', 'sent')), 0)
+       + p_volume > st.max_lot * st.max_positions then
+    raise exception 'This would take the % position above your limits (% lots).', p_symbol, trim_scale(st.max_lot * st.max_positions) using errcode = 'P0001';
+  end if;
 
   if p_type = 'market' then
     refp := case when p_side = 'buy' then y.ask else y.bid end; p_price := null;
@@ -621,7 +654,7 @@ end $$;
 
 -- who may call what
 revoke all on function public.terminal_ok(), public.terminal_own_link(), public.terminal_feed_link(), public.terminal_expire(uuid), public.terminal_guard(),
-  public.terminal_listed(uuid, text) from public, anon, authenticated;
+  public.terminal_listed(uuid, text), public.terminal_extra_symbols(uuid), public.terminal_request_bars(uuid, text, text, integer, interval) from public, anon, authenticated;
 revoke all on function public.terminal_new_key(), public.terminal_unlink(), public.terminal_state(text, text), public.terminal_candles(text, text, integer),
   public.terminal_market_watch(), public.terminal_set_watch(text[]), public.terminal_save_settings(jsonb),
   public.terminal_order(text, text, text, numeric, numeric, numeric, numeric), public.terminal_modify(bigint, numeric, numeric, numeric),

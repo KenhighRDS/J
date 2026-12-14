@@ -85,9 +85,41 @@ never uses the candle that is still forming, so a listed shape does not redraw i
 It is a screen, not a signal. Published studies find these shapes predict weakly, and a random price series prints them
 too. J has no measured hit rate for them yet.
 
+## Charts, screens and windows
+
+- One, two or four charts at once (the three layout buttons in the header; a phone shows one). Click a chart to work on it: the header, the ticket and the drawing tools follow it. Each chart keeps its own symbol and timeframe.
+- Full screen: the button at the end of the header shows the charts alone on the whole screen, as many as are open. In a grid, the corner button of one chart shows only that chart.
+- New window: opens the current chart in a browser window of its own (`/terminal/window`). Drag it to another screen and use its own layout and full screen buttons. The button at the end of the tab row does the same for the panels (trades, orders, ticket, alerts, scanner), so the charts can fill one screen and the panels another. Windows share the account, not the layout: each window keeps its own charts. If nothing opens, allow pop-ups for J.
+
+## Symbols
+
+The symbol list is everything the broker offers, not only what MT5's Market Watch shows; adding a symbol to the watchlist switches it on in MT5. "Add all FX pairs, gold and oil" adds the 28 pairs of the eight major currencies, gold, silver and both oils in one go, under the names this broker uses (suffixes such as `.s` or `m` are recognised; what the broker does not have is skipped). The watchlist holds up to 80 symbols.
+
+## Drawing on the chart
+
+"Draw" opens the tools: pen, straight line, level, box, text and an eraser, in five colours, with undo and clear. Drawings are tied to time and price, so they stay on their candles when the chart moves or the timeframe changes. They are saved per symbol for your account and show in every window and layout of that symbol. Up to 400 per symbol.
+
+## Risk in percent
+
+In the ticket, "Risk %" replaces the lot size: enter the share of the balance the trade may lose, set the stop, and J works out the lots from the distance to the stop and the broker's tick value. The result is rounded down to the broker's lot step, so the real risk is never above what was asked; the ticket shows the lots and the money before anything is sent, and the confirm step holds the lots it showed. It needs a stop, refuses more than 10% per trade and respects the largest-lot limit. The basis is the account balance MT5 reports. Slippage and gaps can make the real loss larger than the number shown.
+
+## Alerts
+
+- Price alert: "Alert" in the header (or the Alerts tab) sets a price on the current symbol; the yellow line can be dragged. It fires once, when the price reaches it from the side it was on when set. Up to 50 waiting per account.
+- Pattern alerts: pick up to four timeframes from M15 to W1. Every five minutes J scans the watchlist on those timeframes and tells you when a new shape appears or breaks out. The first scan after switching on only takes stock, so old shapes are not sent.
+- Who is told: you, as a notification on every device signed in to J, and as a toast with a short sound in an open terminal. An admin can tick "Also notify members with Alerts on": then every member with the **Alerts** switch (Admin, Users) gets it too. The switch follows the same one-month expiry as the others.
+- The Alerts page (`/alerts`, also in the phone app) lists what was sent.
+- How it works: while an alert is waiting the EA keeps sending prices even with no page open, and the database compares each report with the waiting alerts. Reports come every half second with a page open and about every three seconds otherwise, so a spike shorter than that can be missed, and nothing fires while MT5 is off. Pattern alerts can be up to about ten minutes behind the candle close.
+
+## Sharing a chart
+
+The share button makes a picture of the current chart as it is on screen: candles, indicators, levels, a shown pattern and your drawings, with the symbol, timeframe, last price and time above it. "Post" is 1080 x 1350, "Story" is 1080 x 1920 with the top and bottom kept clear for Instagram's own controls. Balance, lot sizes and profit are left out. On a phone it opens the system share sheet; on a computer it downloads the PNG.
+
 ## Limits worth knowing
 
-- A chart can be opened only for symbols in the Market Watch of the linked MT5. Add a symbol there first.
+- A chart can be opened for any symbol the broker offers. J keeps up to 300 charts (symbol and timeframe) per link and drops the oldest beyond that.
+- Live candles for up to eight charts at a time across all open windows.
+- On a netting account the total position per symbol is capped at largest lot times most positions.
 - J keeps up to 1500 candles per chart and timeframe, and drops charts nobody opened for three days.
 - Watchlist: up to 80 symbols.
 - Speed: the page asks every second (three times a second while an order is in progress), the EA twice a second. Expect about a second from click to fill on top of the broker's own time. This was measured against a simulated MT5 only.
@@ -102,11 +134,12 @@ against a simulated EA. Before any live account:
 2. Link a **demo** account. Place, change, part-close and close trades from J, and compare each with MT5's own history.
 3. Switch trailing on with one demo trade open and watch the stop move in the Experts log.
 4. Close MT5 mid-order and confirm the page says so and nothing is left half done.
+5. Set a price alert close to the market, close the page, and check the notification arrives. The alert sender (`terminal-alerts`) has not run against the live project yet.
 
 ## Not built yet
 
-KNTrade (your trades sent as signals to chosen members), drawing tools, measured pattern hit rates, your own custom
-indicators beyond EMA, Bollinger, RSI, MACD and ATR.
+KNTrade (your trades sent as signals to chosen members), alerts on a drawn trend line (only price levels and patterns
+for now), measured pattern hit rates, your own custom indicators beyond EMA, Bollinger, RSI, MACD and ATR.
 
 ## For developers
 

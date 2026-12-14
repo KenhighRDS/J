@@ -1,7 +1,8 @@
 // Dev-only: a pretend MT5 that lives in the browser, so the terminal can be clicked through without a broker.
 // Every price here is drawn by a seeded random walk (plus one hand-drawn head and shoulders). None of it is market data.
-import type { Account, Settings, TerminalApi, TerminalEvent, TerminalState, Tf } from "../../lib/terminal/api";
-import type { Command, PendingOrder, Position, SymbolInfo } from "../../lib/terminal/math";
+import type { Account, Alert, Settings, TerminalApi, TerminalEvent, TerminalState, Tf } from "../../lib/terminal/api";
+import type { Drawing } from "../../lib/terminal/draw";
+import { FX_PAIRS, type Command, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
 import type { Bar } from "../../lib/terminal/types";
 
 const TF_SEC: Record<Tf, number> = { M1: 60, M5: 300, M15: 900, M30: 1800, H1: 3600, H4: 14400, D1: 86400, W1: 604800 };
@@ -112,6 +113,9 @@ export function makeSim(mode: SimMode = "live"): TerminalApi {
       }
     }
   };
+  const drawn = new Map<string, Drawing[]>();
+  const alerts: Alert[] = [];
+  let patternTfs: string[] = [], patternMembers = false;
   const add = (c: Partial<Command> & Pick<Command, "kind">): string => {
     if (mode === "offline") throw new Error("MT5 is offline. Nothing was sent.");
     const id = crypto.randomUUID(), t = new Date();
@@ -130,7 +134,8 @@ export function makeSim(mode: SimMode = "live"): TerminalApi {
       return own ? { ...base, account: { ...account }, settings: { ...settings }, positions: positions.map((p) => ({ ...p })), orders: orders.map((o) => ({ ...o })), commands: commands.slice(0, 30).map((c) => ({ ...c })), events: events.slice() } : base;
     },
     candles: async (symbol, tf, count = 500) => { await pause(250); return { pending: false, bars: specOf(symbol) ? barsOf(symbol, tf).slice(-count).map((b) => ({ ...b })) : [] }; },
-    marketWatch: async () => SPECS.map((x) => x.s),
+    // a broker lists far more than is watched: the pairs, metals and oil are there to try "Add all FX pairs, gold and oil"
+    marketWatch: async () => [...new Set([...SPECS.map((x) => x.s), ...FX_PAIRS, "XAGUSD", "USOIL", "UKOIL", "GER40", "BTCUSD"])],
     setWatch: async (symbols) => { watch = symbols; return null; },
     saveSettings: async (p) => { Object.assign(settings, p); return null; },
     newKey: async () => { await pause(300); linked = true; return "jx_simulated0000000000000000000000000000000000000000"; },
@@ -143,5 +148,28 @@ export function makeSim(mode: SimMode = "live"): TerminalApi {
     modify: async (ticket, sl, tp, price = null) => { const p = positions.find((x) => x.ticket === ticket) ?? orders.find((x) => x.ticket === ticket); return add({ kind: "modify", ticket, symbol: p?.symbol ?? null, sl, tp, price }); },
     close: async (ticket, lots = null) => add({ kind: "close", ticket, symbol: positions.find((x) => x.ticket === ticket)?.symbol ?? null, volume: lots }),
     cancel: async (ticket) => add({ kind: "cancel", ticket, symbol: orders.find((x) => x.ticket === ticket)?.symbol ?? null }),
+    tails: async (charts) => { await pause(30); tickAll(); return Object.fromEntries(charts.filter((c) => specOf(c.s)).map((c) => [`${c.s}|${c.tf}`, barsOf(c.s, c.tf).slice(-3).map((b) => [b.t, b.o, b.h, b.l, b.c, b.v])])); },
+    drawings: async (symbol) => (drawn.get(symbol) ?? []).map((d) => ({ ...d, pts: d.pts.map((q) => ({ ...q })) })),
+    saveDrawings: async (symbol, items) => { drawn.set(symbol, items); return null; },
+    alerts: async () => {
+      tickAll();
+      for (const a of alerts) {   // what the database does when MT5 reports a price
+        const bid = info(a.symbol)?.bid;
+        if (a.status === "active" && bid != null && (a.side === "above" ? bid >= a.price : bid <= a.price)) { a.status = "fired"; a.fired_at = new Date().toISOString(); a.fired_price = bid; }
+      }
+      return { alerts: alerts.map((a) => ({ ...a })), pattern_tfs: patternTfs.slice(), pattern_members: patternMembers, can_members: mode !== "viewer" };
+    },
+    alertAdd: async (a) => {
+      const bid = info(a.symbol)?.bid;
+      if (bid == null) throw new Error(`No recent price for ${a.symbol}. Open its chart, then set the alert.`);
+      if (a.price === bid) throw new Error("The price is already there.");
+      const id = `al-${++seq}`;
+      alerts.unshift({ id, symbol: a.symbol, price: a.price, side: a.price > bid ? "above" : "below", note: a.note, audience: a.members ? "members" : "me", status: "active", created_at: new Date().toISOString(), fired_at: null, fired_price: null });
+      return id;
+    },
+    alertMove: async (id, price) => { const a = alerts.find((x) => x.id === id), bid = a ? info(a.symbol)?.bid : null; if (a && bid != null) Object.assign(a, { price, side: price > bid ? "above" : "below", status: "active", fired_at: null, fired_price: null }); return null; },
+    alertRemove: async (id) => { const k = alerts.findIndex((x) => x.id === id); if (k >= 0) alerts.splice(k, 1); return null; },
+    patternWatch: async (tfs, members) => { patternTfs = tfs.slice(); patternMembers = members; return null; },
+    notices: async () => alerts.filter((a) => a.status === "fired").map((a, i) => ({ id: i + 1, kind: "price" as const, symbol: a.symbol, tf: null, title: `${a.symbol} is ${a.side === "above" ? "up" : "down"} at ${a.price}`, body: `${a.note ? `${a.note}. ` : ""}Price now ${a.fired_price}.`, at: a.fired_at! })),
   };
 }

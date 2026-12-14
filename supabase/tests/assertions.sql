@@ -421,7 +421,7 @@ do $$ declare k text := (select t.k from _term t where t.who = 'admin'); r text;
   r := public.terminal_sync(k, '{"v":"1.00","acct":{"login":"5001","server":"Demo-Server","company":"Broker","cur":"USD","bal":10000,"eq":10000,"free":10000,"lev":100,"trade":true,"hedge":true},
     "mw":["XAUUSD","USDJPY.s"],"sym":[{"s":"XAUUSD","dg":2,"pt":0.01,"ts":0.01,"tv":1,"cs":100,"vmin":0.01,"vmax":100,"vstep":0.01,"sl":0}],
     "q":[{"s":"XAUUSD","b":2400.00,"a":2400.30,"t":1765700000}],"pos":[],"ord":[]}');
-  assert r = 'cfg|0|3000|0|0.10|5|0|0|0|14|H1|2.0|1.0|0.25', format('first answer: settings only, slow pace, trading and trailing off: %s', r);
+  assert r = 'cfg|0|3000|0|0.10|5|0|0|0|14|H1|2.0|1.0|0.25|0', format('first answer: settings only, slow pace, trading and trailing off: %s', r);
 end $$;
 set role authenticated; set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
 do $$ declare st jsonb; n int := 0; cid uuid; begin
@@ -449,7 +449,7 @@ end $$;
 reset role;
 do $$ declare k text := (select t.k from _term t where t.who = 'admin'); cid text := (select t.k from _term t where t.who = 'cmd1'); r text; begin
   r := public.terminal_sync(k, '{"q":[{"s":"XAUUSD","b":2400.10,"a":2400.40,"t":1765700001}]}');
-  assert r like 'cfg|1|500|1|0.5|5|0|1|0|14|H1|2.0|1.0|0.25;w|%' and r like '%;f|XAUUSD|H1%', format('someone is watching: fast pace, quotes and the open chart: %s', r);
+  assert r like 'cfg|1|500|1|0.5|5|0|1|0|14|H1|2.0|1.0|0.25|0;w|%' and r like '%;f|XAUUSD|H1%', format('someone is watching: fast pace, quotes and the open chart: %s', r);
   assert r like '%;c|' || cid || '|market|XAUUSD|buy|market|0.10|0|2390|2420|0|%', format('the order is handed to MT5: %s', r);
   assert (select status = 'sent' from public.terminal_commands where id = cid::uuid) is not false, 'sent';
   r := public.terminal_sync(k, '{}');
@@ -584,5 +584,106 @@ do $$ declare ok boolean := false; begin
   assert ok, 'nobody can write a command except through the checked functions';
 end $$;
 reset role;
+-- ---------- terminal workspace: several charts, drawings, alerts ----------
+-- a netting account, and an account switch
+do $$ declare k text := (select t.k from _term t where t.who = 'admin'); r text; begin
+  r := public.terminal_sync(k, '{"acct":{"hedge":false,"trade":true},"q":[{"s":"XAUUSD","b":2400.00,"a":2400.30,"t":1765700090}],
+    "pos":[{"t":777,"s":"XAUUSD","d":"buy","v":2.45,"o":2400,"sl":0,"tp":0,"p":2400,"pl":0,"sw":0,"m":0,"c":"","at":1765700000}],"ord":[]}');
+end $$;
+set role authenticated; set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+do $$ declare ok boolean := false; lim numeric; begin
+  select (public.terminal_state() -> 'settings' ->> 'max_lot')::numeric * (public.terminal_state() -> 'settings' ->> 'max_positions')::numeric into lim;
+  begin perform public.terminal_order('XAUUSD', 'buy', 'market', lim - 2.45 + 0.01, null, null, null); exception when others then ok := sqlerrm like 'This would take the XAUUSD position above your limits%' or sqlerrm like 'Above your limit%'; end;
+  assert ok, 'on a netting account the position cannot be stacked past the limits';
+  insert into _term values ('cmd9', public.terminal_order('XAUUSD', 'sell', 'market', 0.01, null, null, null)::text);
+end $$;
+reset role;
+do $$ declare k text := (select t.k from _term t where t.who = 'admin'); cid text := (select t.k from _term t where t.who = 'cmd9'); login text; r text; begin
+  select account_login into login from public.terminal_links where is_house;
+  r := public.terminal_sync(k, format('{"acct":{"login":"%s"},"pos":[],"ord":[]}', coalesce(login, '1') || '9')::jsonb);
+  assert r not like '%;c|%' and (select status = 'expired' and message like 'MT5 was switched to another account%' from public.terminal_commands where id = cid::uuid),
+    format('an order queued for one account never lands on another: %s', r);
+  r := public.terminal_sync(k, format('{"acct":{"login":"%s","hedge":true},"pos":[],"ord":[]}', coalesce(login, '1'))::jsonb);
+end $$;
+do $$ declare k text := (select t.k from _term t where t.who = 'admin'); r text; begin
+  r := public.terminal_sync(k, '{"q":[{"s":"XAUUSD","b":2400.00,"a":2400.30,"t":1765700100}]}');
+  delete from public.terminal_watchers;
+end $$;
+set role authenticated; set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+do $$ declare j jsonb; n int := 0; begin
+  perform public.terminal_alert_add('XAUUSD', 2405, '  Break of the high ', true);
+  perform public.terminal_alert_add('XAUUSD', 2390);
+  begin perform public.terminal_alert_add('XAUUSD', 2400.00); exception when others then if sqlerrm like 'The price is already there%' then n := n + 1; end if; end;
+  begin perform public.terminal_alert_add('BTCUSD', 5); exception when others then if sqlerrm like 'unknown symbol%' then n := n + 1; end if; end;
+  begin perform public.terminal_alert_add('EURUSD', 1.2); exception when others then if sqlerrm like 'No recent price for EURUSD%' then n := n + 1; end if; end;
+  assert n = 3, 'an alert needs a listed symbol, a known price, and a level the price is not sitting on';
+  j := public.terminal_alerts();
+  assert jsonb_array_length(j -> 'alerts') = 2 and (j ->> 'can_members')::boolean
+     and (select count(*) from jsonb_array_elements(j -> 'alerts') x where (x ->> 'side' = 'above' and x ->> 'audience' = 'members' and x ->> 'note' = 'Break of the high')
+                                                                    or (x ->> 'side' = 'below' and x ->> 'audience' = 'me')) = 2,
+    format('the side comes from where the price is now: %s', j);
+  perform public.terminal_save_drawings('XAUUSD', '[{"k":"line"}]');
+  assert public.terminal_drawings('XAUUSD') -> 0 ->> 'k' = 'line' and public.terminal_drawings('EURUSD') = '[]'::jsonb, 'drawings are kept per symbol';
+  n := 0;
+  begin perform public.terminal_save_drawings('XAUUSD', '{}'); exception when others then if sqlerrm like 'drawings must be a list%' then n := n + 1; end if; end;
+  assert n = 1, 'and only a list is stored';
+  perform public.terminal_pattern_watch_set(array['H4', 'M1', 'H1'], true);
+  assert public.terminal_alerts() -> 'pattern_tfs' = '["H1", "H4"]'::jsonb, 'pattern alerts take fifteen minutes and up';
+  j := public.terminal_tails('[{"s":"XAUUSD","tf":"H1"},{"s":"EURUSD","tf":"H1"},{"s":"BTCUSD","tf":"H1"},{"s":"bad|x","tf":"H1"}]');
+  assert j ? 'XAUUSD|H1' and j ? 'EURUSD|H1' and not j ? 'BTCUSD|H1' and jsonb_array_length(j -> 'XAUUSD|H1') = 3, format('several charts in one call, listed symbols only: %s', j);
+end $$;
+reset role;
+do $$ declare k text := (select t.k from _term t where t.who = 'admin'); admin uuid := '11111111-1111-1111-1111-111111111111'; r text; lid uuid; j jsonb; begin
+  select id into lid from public.terminal_links where user_id = admin;
+  r := public.terminal_sync(k, '{}');
+  assert r like 'cfg|1|500|%' and r like '%;f|EURUSD|H1%' and r like '%;f|XAUUSD|H1%', format('every open chart is fed, not just one: %s', r);
+  delete from public.terminal_watchers;
+  r := public.terminal_sync(k, '{"q":[{"s":"XAUUSD","b":2404.90,"a":2405.20,"t":1765700101}]}');
+  assert split_part(r, ';', 1) like 'cfg|0|3000|%|1' and r like '%;w|%XAUUSD%', format('with an alert waiting, prices are wanted even when no page is open: %s', r);
+  assert not exists (select 1 from public.terminal_notices), 'not there yet: nothing sent';
+  r := public.terminal_sync(k, '{"q":[{"s":"XAUUSD","b":2405.10,"a":2405.40,"t":1765700102}]}');
+  assert (select count(*) = 1 and bool_and(title like 'XAUUSD is up at 2405%' and body like 'Break of the high. Price now 2405.1%' and audience = 'members' and kind = 'price') from public.terminal_notices),
+    format('the level is reached: one notice (%s)', (select jsonb_agg(to_jsonb(n)) from public.terminal_notices n));
+  assert (select status = 'fired' and fired_price = 2405.10 from public.terminal_alerts where price = 2405), 'the alert is marked as fired with the price';
+  r := public.terminal_sync(k, '{"q":[{"s":"XAUUSD","b":2405.60,"a":2405.90,"t":1765700103}]}');
+  assert (select count(*) = 1 from public.terminal_notices) and (select status = 'active' from public.terminal_alerts where price = 2390), 'it fires once, and the other alert keeps waiting';
+  assert (select array_agg(u) = array[admin] from public.terminal_notice_recipients((select id from public.terminal_notices limit 1)) u), 'nobody has the Alerts switch yet: only the admin gets it';
+  assert (select count(*) from public.terminal_notices_claim(10)) = 1 and (select count(*) from public.terminal_notices_claim(10)) = 0, 'a notice is handed to the sender once';
+  -- pattern alerts
+  j := public.terminal_scan_jobs();
+  assert jsonb_array_length(j) = 1 and j -> 0 ->> 'link_id' = lid::text and not (j -> 0 ->> 'primed')::boolean and j -> 0 -> 'tfs' = '["H1", "H4"]'::jsonb, format('one member has pattern alerts on: %s', j);
+  j := public.terminal_scan_bars(lid, 'XAUUSD', 'H1');
+  assert (j ->> 'fresh')::boolean and jsonb_array_length(j -> 'bars') = 3, format('the scanner reads the candles J has: %s', j);
+  assert not (public.terminal_scan_bars(lid, 'BTCUSD', 'H1') ->> 'fresh')::boolean, 'and never an unlisted symbol';
+  assert public.terminal_scan_report(admin, '[{"key":"XAUUSD|H1|hs|1","symbol":"XAUUSD","tf":"H1","title":"old","body":"b"}]', true) = 0, 'what is already on the charts at the first scan is not news';
+  assert (select primed_at is not null from public.terminal_pattern_watch where user_id = admin), 'and from then on new shapes are told';
+  assert public.terminal_scan_report(admin, '[{"key":"XAUUSD|H1|hs|1","symbol":"XAUUSD","tf":"H1","title":"old","body":"b"},{"key":"XAUUSD|H1|tri|2","symbol":"XAUUSD","tf":"H1","title":"XAUUSD H1: ascending triangle","body":"Forming"}]') = 1
+     and public.terminal_scan_report(admin, '[{"key":"XAUUSD|H1|tri|2","symbol":"XAUUSD","tf":"H1","title":"x","body":"y"}]') = 0, 'a new shape is told once';
+  assert (select count(*) = 1 and bool_and(audience = 'members' and title = 'XAUUSD H1: ascending triangle') from public.terminal_notices where kind = 'pattern'), 'as a notice for the members';
+end $$;
+-- a member: gets the members' notices only while their Alerts switch is on, and cannot set alerts without the terminal
+set role authenticated; set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+do $$ declare ok boolean := false; begin
+  assert jsonb_array_length(public.terminal_notices_list()) = 0, 'without the Alerts switch a member sees no notices';
+  begin perform public.terminal_alert_add('XAUUSD', 2500); exception when others then ok := sqlerrm like 'no terminal access%'; end;
+  assert ok, 'and cannot set an alert without the terminal';
+end $$;
+set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+select public.admin_set_channel('22222222-2222-2222-2222-222222222222', 'alerts', true);
+select public.admin_set_channel('22222222-2222-2222-2222-222222222222', 'terminal', true);
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+do $$ declare ok boolean := false; mine uuid; begin
+  assert jsonb_array_length(public.terminal_notices_list()) = 2, 'with it they see what was sent to members';
+  begin perform public.terminal_alert_add('XAUUSD', 2500, null, true); exception when others then ok := sqlerrm like 'Only an admin can send an alert to members%'; end;
+  assert ok, 'a member cannot broadcast';
+  assert public.terminal_drawings('XAUUSD') = '[]'::jsonb and jsonb_array_length(public.terminal_alerts() -> 'alerts') = 0, 'and sees nobody else''s drawings or alerts';
+  ok := false;
+  begin perform 1 from public.terminal_alerts; exception when insufficient_privilege then ok := true; end;
+  assert ok, 'the alert tables are closed to the app';
+end $$;
+reset role;
+do $$ begin
+  assert (select count(*) = 2 from public.terminal_notice_recipients((select min(id) from public.terminal_notices)) u), 'now the member with the switch is a recipient too';
+end $$;
 rollback;
 select 'ALL ASSERTIONS PASSED' as result;

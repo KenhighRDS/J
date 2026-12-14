@@ -19,13 +19,12 @@
 //| here again; a stop is only ever tightened.                       |
 //+------------------------------------------------------------------+
 #property copyright "J"
-#property version   "1.00"
+#property version   "1.10"
 #property description "J Terminal link: prices and trades between this MT5 and the J web terminal."
 
 #include <Trade/Trade.mqh>
 
-#define JT_VERSION "1.00"
-#define JT_CFG_FILE "J_Terminal_cfg.txt"
+#define JT_VERSION "1.10"
 
 input string InpLink           = "";       // Connection code from J (Terminal > Link MT5)
 input int    InpSlippagePoints = 30;       // Max slippage for market orders, in points
@@ -44,6 +43,7 @@ int    g_fail = 0;
 
 // ---- settings from J (trailing ones are remembered across restarts) ----
 bool   g_watching = false;
+bool   g_quotesAlways = false;             // send prices even when no page is open (an alert in J is waiting on them)
 int    g_pollMs = 3000;
 bool   g_trading = false;                  // new trades from J allowed
 double g_maxLot = 0.0;
@@ -164,7 +164,7 @@ void ReleaseAtr()
    ArrayResize(g_atrSym, 0); ArrayResize(g_atrHandle, 0);
   }
 
-// cfg|watching|poll_ms|trading|max_lot|max_positions|daily_loss|trail|scope|atr_period|atr_tf|atr_mult|start_atr|step_atr
+// cfg|watching|poll_ms|trading|max_lot|max_positions|daily_loss|trail|scope|atr_period|atr_tf|atr_mult|start_atr|step_atr|quotes_always
 bool ApplyCfg(string &f[], bool fromFile)
   {
    if(ArraySize(f) < 14) return false;
@@ -177,23 +177,30 @@ bool ApplyCfg(string &f[], bool fromFile)
    g_startAtr = MathMax(0.0, StringToDouble(f[12]));
    g_stepAtr  = MathMax(0.0, StringToDouble(f[13]));
    g_trail = (StringToInteger(f[7]) != 0);
-   g_trailScope = (int)StringToInteger(f[8]);
+   g_trailScope = (StringToInteger(f[8]) == 1) ? 1 : 0;        // anything but a clear 1 means: leave other EAs' trades alone
    g_maxLot = StringToDouble(f[4]);
    g_maxPos = (int)StringToInteger(f[5]);
    g_dailyLoss = StringToDouble(f[6]);
-   if(fromFile) { g_trading = false; g_watching = false; g_pollMs = 3000; }   // J must confirm trading again after a restart
+   if(fromFile) { g_trading = false; g_watching = false; g_quotesAlways = false; g_pollMs = 3000; }   // J must confirm trading again after a restart
    else
      {
       g_watching = (StringToInteger(f[1]) != 0);
       g_pollMs = (int)MathMax(250, MathMin(30000, StringToInteger(f[2])));
       g_trading = (StringToInteger(f[3]) != 0);
+      g_quotesAlways = (ArraySize(f) >= 15 && StringToInteger(f[14]) != 0);   // an alert is waiting on prices
      }
    return true;
   }
 
+// one file per account: settings of one account must never be applied to another one opened in the same terminal
+string CfgFile() { return "J_Terminal_" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)) + ".txt"; }
+
 void SaveCfg(string line)
   {
-   int h = FileOpen(JT_CFG_FILE, FILE_WRITE | FILE_TXT | FILE_ANSI);
+   static string last = "";
+   if(line == last) return;                                           // the answer rarely changes: do not write the disk four times a second
+   last = line;
+   int h = FileOpen(CfgFile(), FILE_WRITE | FILE_TXT | FILE_ANSI);
    if(h == INVALID_HANDLE) return;
    FileWriteString(h, line);
    FileClose(h);
@@ -201,8 +208,8 @@ void SaveCfg(string line)
 
 void LoadCfg()
   {
-   if(!FileIsExist(JT_CFG_FILE)) return;
-   int h = FileOpen(JT_CFG_FILE, FILE_READ | FILE_TXT | FILE_ANSI);
+   if(!FileIsExist(CfgFile())) return;
+   int h = FileOpen(CfgFile(), FILE_READ | FILE_TXT | FILE_ANSI);
    if(h == INVALID_HANDLE) return;
    string line = FileReadString(h);
    FileClose(h);
@@ -223,6 +230,7 @@ double AtrOf(string sym)
      {
       SymbolSelect(sym, true);
       int h = iATR(sym, TfOf(g_atrTfName), g_atrPeriod);
+      if(h == INVALID_HANDLE) return 0.0;                              // try again next second
       JtPush(g_atrSym, sym); JtPushI(g_atrHandle, h);
       i = ArraySize(g_atrSym) - 1;
      }
@@ -294,8 +302,13 @@ void Trail()
         }
       else
         {
-         g_trNext[slot] = now + 30;                                  // do not hammer the broker with refused changes
-         JtEvent("trail", "Trailing refused on " + sym + " #" + IntegerToString((long)ticket) + ": " + trade.ResultRetcodeDescription() + ". Next try in 30 s.");
+         uint rc = trade.ResultRetcode();                            // do not hammer the broker with refused changes
+         g_trNext[slot] = now + ((rc == TRADE_RETCODE_MARKET_CLOSED || rc == TRADE_RETCODE_TRADE_DISABLED) ? 600 : 30);
+         if(now - g_trSaid[slot] >= 600)
+           {
+            g_trSaid[slot] = now;
+            JtEvent("trail", "Trailing refused on " + sym + " #" + IntegerToString((long)ticket) + ": " + trade.ResultRetcodeDescription() + ".");
+           }
         }
      }
   }
@@ -305,25 +318,43 @@ void Trail()
 //+------------------------------------------------------------------+
 int OpenCount() { return PositionsTotal() + OrdersTotal(); }
 
-// today's result (closed + open), in account currency
-double TodayResult()
+// today's result (closed + open), in account currency. ok = false when MT5 could not read today's history:
+// the caller must then refuse the trade rather than assume "no loss".
+double TodayResult(bool &ok)
   {
    datetime now = TimeTradeServer();
    datetime dayStart = (datetime)(now - (now % 86400));
    double sum = 0.0;
-   if(HistorySelect(dayStart, now + 3600))
+   ok = HistorySelect(dayStart, now + 3600);
+   if(!ok) return 0.0;
+   int n = HistoryDealsTotal();
+   for(int i = 0; i < n; i++)
      {
-      int n = HistoryDealsTotal();
-      for(int i = 0; i < n; i++)
-        {
-         ulong d = HistoryDealGetTicket(i);
-         if(d == 0) continue;
-         ENUM_DEAL_TYPE dt = (ENUM_DEAL_TYPE)HistoryDealGetInteger(d, DEAL_TYPE);
-         if(dt != DEAL_TYPE_BUY && dt != DEAL_TYPE_SELL) continue;   // deposits and the like are not results
-         sum += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP) + HistoryDealGetDouble(d, DEAL_COMMISSION);
-        }
+      ulong d = HistoryDealGetTicket(i);
+      if(d == 0) continue;
+      ENUM_DEAL_TYPE dt = (ENUM_DEAL_TYPE)HistoryDealGetInteger(d, DEAL_TYPE);
+      if(dt != DEAL_TYPE_BUY && dt != DEAL_TYPE_SELL) continue;      // deposits and the like are not results
+      sum += HistoryDealGetDouble(d, DEAL_PROFIT) + HistoryDealGetDouble(d, DEAL_SWAP) + HistoryDealGetDouble(d, DEAL_COMMISSION) + HistoryDealGetDouble(d, DEAL_FEE);
      }
-   return sum + (AccountInfoDouble(ACCOUNT_EQUITY) - AccountInfoDouble(ACCOUNT_BALANCE));
+   // open result = equity - balance, without bonus credit (credit is not profit)
+   return sum + AccountInfoDouble(ACCOUNT_EQUITY) - AccountInfoDouble(ACCOUNT_BALANCE) - AccountInfoDouble(ACCOUNT_CREDIT);
+  }
+
+// the filling mode a symbol accepts (CTrade keeps the previous symbol's mode when it finds none)
+ENUM_ORDER_TYPE_FILLING FillingFor(string sym)
+  {
+   long m = SymbolInfoInteger(sym, SYMBOL_FILLING_MODE);
+   if((m & SYMBOL_FILLING_FOK) != 0) return ORDER_FILLING_FOK;
+   if((m & SYMBOL_FILLING_IOC) != 0) return ORDER_FILLING_IOC;
+   return ORDER_FILLING_RETURN;
+  }
+
+// a volume cut down to the symbol's lot step
+double FloorVol(string sym, double v)
+  {
+   double st = SymbolInfoDouble(sym, SYMBOL_VOLUME_STEP);
+   if(st > 0) v = MathFloor(v / st + 0.0000001) * st;
+   return NormalizeDouble(v, 8);
   }
 
 //+------------------------------------------------------------------+
@@ -332,7 +363,7 @@ double TodayResult()
 void JtResult(string id, bool ok, long rc, string msg, ulong ticket, double price, double vol)
   {
    JtPush(g_res, "{\"id\":" + JtStr(id) + ",\"ok\":" + JtBool(ok) + ",\"rc\":" + IntegerToString(rc) + ",\"msg\":" + JtStr(msg)
-        + ",\"ticket\":" + IntegerToString((long)ticket) + ",\"price\":" + JtNum(price, 8) + ",\"vol\":" + JtNum(vol, 4) + "}");
+        + ",\"ticket\":" + IntegerToString((long)ticket) + ",\"price\":" + JtNum(price, 8) + ",\"vol\":" + JtNum(vol, 8) + "}");
    Print("J Terminal: command ", StringSubstr(id, 0, 8), ok ? " done: " : " refused: ", msg);
   }
 
@@ -352,19 +383,23 @@ double FillPrice()
    return 0.0;
   }
 
-void ReportTrade(string id, ulong ticket)
+// sent = what the CTrade call returned. When it is false and the result still reads "done", that result belongs to an
+// earlier request (CTrade returns before clearing it): nothing was sent this time and J must not be told otherwise.
+void ReportTrade(string id, ulong ticket, bool sent)
   {
-   bool ok = TradeDone();
+   if(!sent && TradeDone()) { JtResult(id, false, 0, "MT5 did not send the request (the trade changed, or MT5 is stopping).", ticket, 0, 0); return; }
+   bool ok = sent && TradeDone();
    string msg = trade.ResultRetcodeDescription();
    string more = trade.ResultComment();
    if(!ok && more != "" && more != msg) msg = msg + " (" + more + ")";
+   if(!ok && trade.ResultRetcode() == TRADE_RETCODE_TIMEOUT) msg = msg + ". The broker did not answer in time: check your positions before trying again.";
    JtResult(id, ok, (long)trade.ResultRetcode(), msg, ticket > 0 ? ticket : trade.ResultOrder(), FillPrice(), trade.ResultVolume());
   }
 
 // c|id|kind|symbol|side|type|volume|price|sl|tp|ticket|ttl_ms
 void RunCommand(string &f[], ulong elapsedMs)
   {
-   if(ArraySize(f) < 12) return;
+   if(ArraySize(f) < 12) { if(ArraySize(f) >= 2) JtResult(f[1], false, 0, "The command could not be read. Nothing was sent to the broker.", 0, 0, 0); return; }
    string id = f[1], kind = f[2], sym = f[3], side = f[4], type = f[5];
    double vol = StringToDouble(f[6]), price = StringToDouble(f[7]), sl = StringToDouble(f[8]), tp = StringToDouble(f[9]);
    ulong  ticket = (ulong)StringToInteger(f[10]);
@@ -383,36 +418,51 @@ void RunCommand(string &f[], ulong elapsedMs)
       if(!g_trading)                     { JtResult(id, false, 0, "Trading from J is switched off.", 0, 0, 0); return; }
       if(side != "buy" && side != "sell") { JtResult(id, false, 0, "Unknown side.", 0, 0, 0); return; }
       if(!SymbolSelect(sym, true))       { JtResult(id, false, 0, "MT5 does not have " + sym + ".", 0, 0, 0); return; }
-      if(vol <= 0 || vol > g_maxLot + 0.0000001) { JtResult(id, false, 0, "Above the lot limit set in J.", 0, 0, 0); return; }
+      if(vol <= 0)                       { JtResult(id, false, 0, "No lot size.", 0, 0, 0); return; }
+      if(vol > g_maxLot + 0.0000001)     { JtResult(id, false, 0, "Above the lot limit set in J.", 0, 0, 0); return; }
       if(OpenCount() >= g_maxPos)        { JtResult(id, false, 0, "At the limit of open trades set in J.", 0, 0, 0); return; }
-      if(g_dailyLoss > 0 && TodayResult() <= -g_dailyLoss) { JtResult(id, false, 0, "Daily loss limit reached. No new trades today.", 0, 0, 0); return; }
-      int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
-      sl = sl > 0 ? NormalizeDouble(sl, digits) : 0.0;
-      tp = tp > 0 ? NormalizeDouble(tp, digits) : 0.0;
+      // a netting account merges every order on a symbol into one position, so the count above never grows:
+      // there the position itself is capped at (largest order x most open trades)
+      if(!Hedging() && PositionSelect(sym))
+        {
+         bool sameSide = (((ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) == (side == "buy"));
+         if(sameSide && PositionGetDouble(POSITION_VOLUME) + vol > g_maxLot * g_maxPos + 0.0000001)
+           { JtResult(id, false, 0, "This would take the position above the limits set in J.", 0, 0, 0); return; }
+        }
+      if(g_dailyLoss > 0)
+        {
+         bool histOk = false;
+         double today = TodayResult(histOk);
+         if(!histOk)               { JtResult(id, false, 0, "MT5 could not read today's history. Nothing was sent.", 0, 0, 0); return; }
+         if(today <= -g_dailyLoss) { JtResult(id, false, 0, "Daily loss limit reached. No new trades today.", 0, 0, 0); return; }
+        }
+      sl = sl > 0 ? RoundToTick(sym, sl) : 0.0;
+      tp = tp > 0 ? RoundToTick(sym, tp) : 0.0;
       string comment = "J:" + StringSubstr(id, 0, 8);
-      trade.SetTypeFillingBySymbol(sym);
+      trade.SetTypeFilling(FillingFor(sym));
+      bool sent = false;
       if(kind == "market")
         {
-         if(side == "buy") trade.Buy(vol, sym, 0.0, sl, tp, comment);
-         else              trade.Sell(vol, sym, 0.0, sl, tp, comment);
+         if(side == "buy") sent = trade.Buy(vol, sym, 0.0, sl, tp, comment);
+         else              sent = trade.Sell(vol, sym, 0.0, sl, tp, comment);
         }
       else
         {
-         price = NormalizeDouble(price, digits);
+         price = RoundToTick(sym, price);
          if(price <= 0) { JtResult(id, false, 0, "No price.", 0, 0, 0); return; }
          if(type == "limit")
            {
-            if(side == "buy") trade.BuyLimit(vol, price, sym, sl, tp, ORDER_TIME_GTC, 0, comment);
-            else              trade.SellLimit(vol, price, sym, sl, tp, ORDER_TIME_GTC, 0, comment);
+            if(side == "buy") sent = trade.BuyLimit(vol, price, sym, sl, tp, ORDER_TIME_GTC, 0, comment);
+            else              sent = trade.SellLimit(vol, price, sym, sl, tp, ORDER_TIME_GTC, 0, comment);
            }
          else if(type == "stop")
            {
-            if(side == "buy") trade.BuyStop(vol, price, sym, sl, tp, ORDER_TIME_GTC, 0, comment);
-            else              trade.SellStop(vol, price, sym, sl, tp, ORDER_TIME_GTC, 0, comment);
+            if(side == "buy") sent = trade.BuyStop(vol, price, sym, sl, tp, ORDER_TIME_GTC, 0, comment);
+            else              sent = trade.SellStop(vol, price, sym, sl, tp, ORDER_TIME_GTC, 0, comment);
            }
          else { JtResult(id, false, 0, "Unknown order type.", 0, 0, 0); return; }
         }
-      ReportTrade(id, 0);
+      ReportTrade(id, 0, sent);
       return;
      }
 
@@ -421,20 +471,19 @@ void RunCommand(string &f[], ulong elapsedMs)
       if(PositionSelectByTicket(ticket))
         {
          string psym = PositionGetString(POSITION_SYMBOL);
-         int digits = (int)SymbolInfoInteger(psym, SYMBOL_DIGITS);
-         trade.PositionModify(ticket, sl > 0 ? NormalizeDouble(sl, digits) : 0.0, tp > 0 ? NormalizeDouble(tp, digits) : 0.0);
-         ReportTrade(id, ticket);
+         bool sent = trade.PositionModify(ticket, sl > 0 ? RoundToTick(psym, sl) : 0.0, tp > 0 ? RoundToTick(psym, tp) : 0.0);
+         ReportTrade(id, ticket, sent);
          return;
         }
       if(OrderSelect(ticket))
         {
          string osym = OrderGetString(ORDER_SYMBOL);
-         int digits = (int)SymbolInfoInteger(osym, SYMBOL_DIGITS);
-         double p = price > 0 ? NormalizeDouble(price, digits) : OrderGetDouble(ORDER_PRICE_OPEN);
+         double p = price > 0 ? RoundToTick(osym, price) : OrderGetDouble(ORDER_PRICE_OPEN);
          ENUM_ORDER_TYPE_TIME tt = (ENUM_ORDER_TYPE_TIME)OrderGetInteger(ORDER_TYPE_TIME);
-         datetime exp = (datetime)OrderGetInteger(ORDER_TIME_EXPIRATION);
-         trade.OrderModify(ticket, p, sl > 0 ? NormalizeDouble(sl, digits) : 0.0, tp > 0 ? NormalizeDouble(tp, digits) : 0.0, tt, exp);
-         ReportTrade(id, ticket);
+         datetime expiry = (datetime)OrderGetInteger(ORDER_TIME_EXPIRATION);
+         double stopLimit = OrderGetDouble(ORDER_PRICE_STOPLIMIT);      // kept as it is: a stop-limit order must not lose its limit price
+         bool sent = trade.OrderModify(ticket, p, sl > 0 ? RoundToTick(osym, sl) : 0.0, tp > 0 ? RoundToTick(osym, tp) : 0.0, tt, expiry, stopLimit);
+         ReportTrade(id, ticket, sent);
          return;
         }
       JtResult(id, false, 0, "That trade is no longer open.", ticket, 0, 0);
@@ -447,20 +496,34 @@ void RunCommand(string &f[], ulong elapsedMs)
       string psym = PositionGetString(POSITION_SYMBOL);
       double pvol = PositionGetDouble(POSITION_VOLUME);
       bool   isBuy = ((ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
-      trade.SetTypeFillingBySymbol(psym);
-      if(vol <= 0 || vol >= pvol - 0.0000001) trade.PositionClose(ticket, (ulong)InpSlippagePoints);
-      else if(Hedging())                      trade.PositionClosePartial(ticket, vol, (ulong)InpSlippagePoints);
-      else if(isBuy)                          trade.Sell(vol, psym, 0.0, 0.0, 0.0, "J:close");   // netting account: the opposite deal reduces the position
-      else                                    trade.Buy(vol, psym, 0.0, 0.0, 0.0, "J:close");
-      ReportTrade(id, ticket);
+      ulong  slip = (ulong)MathMax(0, InpSlippagePoints);
+      bool   sent = false;
+      trade.SetTypeFilling(FillingFor(psym));
+      if(vol <= 0 || vol >= pvol - 0.0000001) sent = trade.PositionClose(ticket, slip);
+      else
+        {
+         vol = FloorVol(psym, vol);
+         if(vol < SymbolInfoDouble(psym, SYMBOL_VOLUME_MIN)) { JtResult(id, false, 0, "Below the smallest lot the broker closes.", ticket, 0, 0); return; }
+         if(Hedging()) sent = trade.PositionClosePartial(ticket, vol, slip);
+         else
+           {
+            // netting account: the opposite deal reduces the position. Look once more right before sending, so a
+            // position that was just stopped out is not turned into a new trade the other way.
+            if(!PositionSelectByTicket(ticket) || PositionGetDouble(POSITION_VOLUME) < vol - 0.0000001)
+              { JtResult(id, false, 0, "That trade changed meanwhile. Nothing was sent.", ticket, 0, 0); return; }
+            if(isBuy) sent = trade.Sell(vol, psym, 0.0, 0.0, 0.0, "J:close");
+            else      sent = trade.Buy(vol, psym, 0.0, 0.0, 0.0, "J:close");
+           }
+        }
+      ReportTrade(id, ticket, sent);
       return;
      }
 
    if(kind == "cancel")
      {
       if(!OrderSelect(ticket)) { JtResult(id, false, 0, "That order is no longer waiting.", ticket, 0, 0); return; }
-      trade.OrderDelete(ticket);
-      ReportTrade(id, ticket);
+      bool sent = trade.OrderDelete(ticket);
+      ReportTrade(id, ticket, sent);
       return;
      }
 
@@ -492,7 +555,7 @@ string PositionsJson()
       bool isBuy = ((ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
       if(k++ > 0) out += ",";
       out += "{\"t\":" + IntegerToString((long)t) + ",\"s\":" + JtStr(sym) + ",\"d\":" + (isBuy ? "\"buy\"" : "\"sell\"")
-             + ",\"v\":" + JtNum(PositionGetDouble(POSITION_VOLUME), 4) + ",\"o\":" + JtNum(PositionGetDouble(POSITION_PRICE_OPEN), d)
+             + ",\"v\":" + JtNum(PositionGetDouble(POSITION_VOLUME), 8) + ",\"o\":" + JtNum(PositionGetDouble(POSITION_PRICE_OPEN), d)
              + ",\"sl\":" + JtNum(PositionGetDouble(POSITION_SL), d) + ",\"tp\":" + JtNum(PositionGetDouble(POSITION_TP), d)
              + ",\"p\":" + JtNum(PositionGetDouble(POSITION_PRICE_CURRENT), d) + ",\"pl\":" + JtNum(PositionGetDouble(POSITION_PROFIT), 2)
              + ",\"sw\":" + JtNum(PositionGetDouble(POSITION_SWAP), 2) + ",\"m\":" + IntegerToString(PositionGetInteger(POSITION_MAGIC))
@@ -513,7 +576,7 @@ string OrdersJson()
       int d = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
       if(k++ > 0) out += ",";
       out += "{\"t\":" + IntegerToString((long)t) + ",\"s\":" + JtStr(sym) + ",\"ty\":" + JtStr(OrderTypeName((ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE)))
-             + ",\"v\":" + JtNum(OrderGetDouble(ORDER_VOLUME_CURRENT), 4) + ",\"p\":" + JtNum(OrderGetDouble(ORDER_PRICE_OPEN), d)
+             + ",\"v\":" + JtNum(OrderGetDouble(ORDER_VOLUME_CURRENT), 8) + ",\"p\":" + JtNum(OrderGetDouble(ORDER_PRICE_OPEN), d)
              + ",\"sl\":" + JtNum(OrderGetDouble(ORDER_SL), d) + ",\"tp\":" + JtNum(OrderGetDouble(ORDER_TP), d)
              + ",\"m\":" + IntegerToString(OrderGetInteger(ORDER_MAGIC)) + ",\"c\":" + JtStr(OrderGetString(ORDER_COMMENT))
              + ",\"at\":" + IntegerToString(OrderGetInteger(ORDER_TIME_SETUP)) + "}";
@@ -547,8 +610,8 @@ string SpecsJson()
       if(k++ > 0) out += ",";
       out += "{\"s\":" + JtStr(s) + ",\"dg\":" + IntegerToString(SymbolInfoInteger(s, SYMBOL_DIGITS)) + ",\"pt\":" + JtNum(SymbolInfoDouble(s, SYMBOL_POINT), 8)
              + ",\"ts\":" + JtNum(SymbolInfoDouble(s, SYMBOL_TRADE_TICK_SIZE), 8) + ",\"tv\":" + JtNum(SymbolInfoDouble(s, SYMBOL_TRADE_TICK_VALUE), 8)
-             + ",\"cs\":" + JtNum(SymbolInfoDouble(s, SYMBOL_TRADE_CONTRACT_SIZE), 4) + ",\"vmin\":" + JtNum(SymbolInfoDouble(s, SYMBOL_VOLUME_MIN), 4)
-             + ",\"vmax\":" + JtNum(SymbolInfoDouble(s, SYMBOL_VOLUME_MAX), 4) + ",\"vstep\":" + JtNum(SymbolInfoDouble(s, SYMBOL_VOLUME_STEP), 4)
+             + ",\"cs\":" + JtNum(SymbolInfoDouble(s, SYMBOL_TRADE_CONTRACT_SIZE), 4) + ",\"vmin\":" + JtNum(SymbolInfoDouble(s, SYMBOL_VOLUME_MIN), 8)
+             + ",\"vmax\":" + JtNum(SymbolInfoDouble(s, SYMBOL_VOLUME_MAX), 4) + ",\"vstep\":" + JtNum(SymbolInfoDouble(s, SYMBOL_VOLUME_STEP), 8)
              + ",\"sl\":" + IntegerToString(SymbolInfoInteger(s, SYMBOL_TRADE_STOPS_LEVEL)) + "}";
      }
    return out + "]";
@@ -556,9 +619,20 @@ string SpecsJson()
 
 string MarketWatchJson()
   {
+   // every symbol the broker offers, the ones shown in Market Watch first: J lists them all, and a symbol J asks
+   // for is switched on in Market Watch then (SymbolSelect in the watch list and candle code)
    string out = "[";
-   int n = SymbolsTotal(true);
-   for(int i = 0; i < n && i < 2000; i++) { if(i > 0) out += ","; out += JtStr(SymbolName(i, true)); }
+   int k = 0;
+   int shown = SymbolsTotal(true);
+   for(int i = 0; i < shown && k < 2000; i++) { if(k++ > 0) out += ","; out += JtStr(SymbolName(i, true)); }
+   int all = SymbolsTotal(false);
+   for(int i = 0; i < all && k < 2000; i++)
+     {
+      string name = SymbolName(i, false);
+      if(SymbolInfoInteger(name, SYMBOL_SELECT) != 0) continue;       // already in the first part
+      if(k++ > 0) out += ",";
+      out += JtStr(name);
+     }
    return out + "]";
   }
 
@@ -631,11 +705,11 @@ void Sync()
    // refresh the specs when the list of symbols changed
    string sig = "";
    for(int i = 0; i < ArraySize(g_watch); i++) sig += g_watch[i] + ",";
-   bool sendSpecs = (sig != g_watchSig);
    bool sendMw = (started >= g_nextMw);
+   bool sendSpecs = (sig != g_watchSig) || sendMw;                   // also every few minutes: tick values of cross pairs move
 
    string p = "{\"v\":" + JtStr(JT_VERSION) + ",\"acct\":" + AccountJson() + ",\"pos\":" + PositionsJson() + ",\"ord\":" + OrdersJson();
-   if(g_watching && ArraySize(g_watch) > 0) p += ",\"q\":" + QuotesJson();
+   if((g_watching || g_quotesAlways) && ArraySize(g_watch) > 0) p += ",\"q\":" + QuotesJson();
    if(sendSpecs && ArraySize(g_watch) > 0)  p += ",\"sym\":" + SpecsJson();
    if(sendMw)                               p += ",\"mw\":" + MarketWatchJson();
    if(ArraySize(g_focusSym) > 0 || ArraySize(g_reqSym) > 0) p += ",\"bars\":" + AllBarsJson(heavy);
@@ -665,7 +739,7 @@ void Sync()
       else
         {
          g_status = "no connection to J (code " + IntegerToString(code) + ", error " + IntegerToString(err) + ")";
-         if(g_fail % 20 == 1) Print("J Terminal: ", g_status, " ", CharArrayToString(result, 0, 200, CP_UTF8));
+         if(g_fail % 20 == 1) Print("J Terminal: ", g_status, " ", CharArrayToString(result, 0, MathMin(200, ArraySize(result)), CP_UTF8));
         }
       g_nextSync = GetTickCount64() + (ulong)MathMin(15000, 1000 * g_fail);   // back off; trailing keeps running
       return;
@@ -677,6 +751,7 @@ void Sync()
    if(StringFind(text, "err|") == 0)
      {
       g_linkOk = false; g_trading = false;
+      g_trail = false;                                                // the link was withdrawn in J: J can no longer switch trailing off, so it stops here
       g_status = (text == "err|key") ? "connection code not recognised: make a new one in J" : "terminal access is switched off for this account in J";
       if(g_fail++ % 20 == 0) Print("J Terminal: ", g_status);
       g_nextSync = GetTickCount64() + 30000;
@@ -703,13 +778,19 @@ void Sync()
    ArrayResize(g_focusSym, 0); ArrayResize(g_focusTf, 0);
    ArrayResize(g_reqSym, 0); ArrayResize(g_reqTf, 0); ArrayResize(g_reqCount, 0);
    bool gotWatch = false;
+   bool cfgOk = false;
    string cmds[];
    for(int i = 0; i < n; i++)
      {
       string f[];
       int nf = StringSplit(recs[i], '|', f);
       if(nf < 1) continue;
-      if(f[0] == "cfg")      { if(ApplyCfg(f, false)) SaveCfg(recs[i]); }
+      if(f[0] == "cfg")
+        {
+         cfgOk = ApplyCfg(f, false);
+         if(cfgOk) SaveCfg(recs[i]);
+         else { g_trading = false; g_status = "settings from J could not be read"; }   // never trade on settings from an earlier answer
+        }
       else if(f[0] == "w" && nf >= 2)
         {
          gotWatch = true;
@@ -725,12 +806,12 @@ void Sync()
    if(!gotWatch) ArrayResize(g_watch, 0);
 
    // commands last, with the settings of this very answer; the time the call took counts against each one
-   ulong waited = GetTickCount64() - t0;
    for(int i = 0; i < ArraySize(cmds); i++)
      {
       string f[];
       StringSplit(cmds[i], '|', f);
-      RunCommand(f, waited);
+      if(!cfgOk) { if(ArraySize(f) >= 2) JtResult(f[1], false, 0, "Settings from J could not be read. Nothing was sent to the broker.", 0, 0, 0); continue; }
+      RunCommand(f, GetTickCount64() - t0);                           // measured for each one: a slow order before it counts too
      }
 
    if(ArraySize(g_res) > 0)         g_nextSync = GetTickCount64();            // a result goes back at once
@@ -766,7 +847,7 @@ int OnInit()
      }
    g_url = parts[0] + "/rest/v1/rpc/terminal_sync"; g_anon = parts[1]; g_key = parts[2];
    trade.SetExpertMagicNumber((ulong)InpMagic);
-   trade.SetDeviationInPoints((ulong)InpSlippagePoints);
+   trade.SetDeviationInPoints((ulong)MathMax(0, InpSlippagePoints));
    trade.SetAsyncMode(false);
    trade.LogLevel(LOG_LEVEL_ERRORS);
    LoadCfg();

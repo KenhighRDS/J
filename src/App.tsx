@@ -8,6 +8,7 @@ import { PushListener } from "./components/PushListener";
 import { BiometricGate } from "./components/BiometricGate";
 import { UpdateSheet } from "./components/UpdateSheet";
 import { Alerts } from "./routes/Alerts";
+import { AlertInbox } from "./routes/AlertInbox";
 import { Tracker } from "./routes/Tracker";
 import { Login } from "./routes/Login";
 import { Code } from "./routes/Code";
@@ -70,6 +71,8 @@ export default function App() {
       <PushListener />
       <UpdateSheet />
       <Routes>
+        {/* a chart or the panels in a window of their own (another screen): the terminal without the app around it */}
+        {!isNative && has("terminal") && <Route path="/terminal/window" element={<div className="h-dvh overflow-y-auto"><Suspense fallback={<div className="grid h-dvh place-items-center"><Spinner /></div>}><Terminal /></Suspense></div>} />}
         <Route element={<Shell profile={profile} reload={reload} channels={channels} />}>
           <Route index element={hasForex(channels) ? <Home profile={profile} channels={channels} /> : <Navigate to={home} replace />} />
           <Route path="/signal/:id" element={<SignalRoute profile={profile} reloadProfile={reload} />} />
@@ -80,6 +83,7 @@ export default function App() {
           {has("crypto") && <Route path="/crypto" element={<StocksList profile={profile} asset="crypto" />} />}
           {has("crypto") && <Route path="/crypto/:id" element={<StockRoute profile={profile} asset="crypto" />} />}
           {!isNative && has("terminal") && <Route path="/terminal" element={<Suspense fallback={<div className="grid h-full place-items-center"><Spinner /></div>}><Terminal /></Suspense>} />}
+          <Route path="/alerts" element={<AlertInbox />} />
           <Route path="/portfolio" element={<Portfolio profile={profile} />} />
           <Route path="/reports" element={<Reports profile={profile} />} />
           <Route path="/reports/:id" element={<ReportRoute profile={profile} />} />

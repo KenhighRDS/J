@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase, supabaseAnonKey, supabaseUrl } from "../supabase";
 import type { Bar } from "./types";
+import { tidy, type Drawing } from "./draw";
 import { isBusy, toBars, type Command, type PendingOrder, type Position, type SymbolInfo } from "./math";
 
 export const TIMEFRAMES = ["M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1"] as const;
@@ -20,6 +21,15 @@ export type TerminalState = {
   linked: boolean; own: boolean; online?: boolean; last_sync?: string | null; watch?: string[]; symbols?: SymbolInfo[]; tail?: number[][];
   account?: Account; settings?: Settings; positions?: Position[]; orders?: PendingOrder[]; commands?: Command[]; events?: TerminalEvent[];
 };
+
+export type Alert = {
+  id: string; symbol: string; price: number; side: "above" | "below"; note: string | null; audience: "me" | "members";
+  status: "active" | "fired"; created_at: string; fired_at: string | null; fired_price: number | null;
+};
+export type AlertsState = { alerts: Alert[]; pattern_tfs: string[]; pattern_members: boolean; can_members: boolean };
+export type Notice = { id: number; kind: "price" | "pattern"; symbol: string | null; tf: string | null; title: string; body: string; at: string };
+/** Timeframes pattern alerts can run on (the scan runs every five minutes, so nothing faster). */
+export const ALERT_TFS = ["M15", "M30", "H1", "H4", "D1", "W1"] as const;
 
 async function rpc<T>(fn: string, args?: Record<string, unknown>): Promise<T> {
   const { data, error } = await supabase.rpc(fn, args);
@@ -43,6 +53,16 @@ export const api = {
   modify: (ticket: number, sl: number | null, tp: number | null, price: number | null = null) => rpc<string>("terminal_modify", { p_ticket: ticket, p_sl: sl, p_tp: tp, p_price: price }),
   close: (ticket: number, lots: number | null = null) => rpc<string>("terminal_close", { p_ticket: ticket, p_volume: lots }),
   cancel: (ticket: number) => rpc<string>("terminal_cancel", { p_ticket: ticket }),
+  /** the last candles of several charts at once, keyed "SYMBOL|TF" */
+  tails: (charts: { s: string; tf: Tf }[]) => rpc<Record<string, number[][]>>("terminal_tails", { p_charts: charts }),
+  drawings: async (symbol: string) => tidy(await rpc<unknown>("terminal_drawings", { p_symbol: symbol })),
+  saveDrawings: (symbol: string, items: Drawing[]) => rpc<null>("terminal_save_drawings", { p_symbol: symbol, p_data: items }),
+  alerts: () => rpc<AlertsState>("terminal_alerts"),
+  alertAdd: (a: { symbol: string; price: number; note: string | null; members: boolean }) => rpc<string>("terminal_alert_add", { p_symbol: a.symbol, p_price: a.price, p_note: a.note, p_members: a.members }),
+  alertMove: (id: string, price: number) => rpc<null>("terminal_alert_move", { p_id: id, p_price: price }),
+  alertRemove: (id: string) => rpc<null>("terminal_alert_remove", { p_id: id }),
+  patternWatch: (tfs: string[], members: boolean) => rpc<null>("terminal_pattern_watch_set", { p_tfs: tfs, p_members: members }),
+  notices: () => rpc<Notice[]>("terminal_notices_list"),
 };
 export type TerminalApi = typeof api;
 
@@ -112,4 +132,25 @@ export function useCandles(symbol: string | null, tf: Tf, source: Pick<TerminalA
     return () => { alive = false; clearTimeout(timer); };
   }, [symbol, tf, source]);
   return { bars, loading, error };
+}
+
+/** Something polled on a slow beat while the tab is visible (alerts, the last candles of the other charts). */
+export function usePolled<T>(load: (() => Promise<T>) | null, everyMs: number, key: string) {
+  const [data, setData] = useState<T | null>(null);
+  const fn = useRef(load); fn.current = load;
+  const kick = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    if (!fn.current) return;
+    let alive = true, timer: ReturnType<typeof setTimeout> | undefined;
+    const run = async () => {
+      if (!alive) return;
+      if (!document.hidden && fn.current) { try { const d = await fn.current(); if (alive) setData(d); } catch { /* the next beat tries again */ } }
+      if (alive) timer = setTimeout(run, everyMs);
+    };
+    kick.current = () => { clearTimeout(timer); void run(); };
+    void run();
+    return () => { alive = false; clearTimeout(timer); };
+  }, [everyMs, key]);
+  const refresh = useCallback(() => kick.current(), []);
+  return { data, refresh };
 }

@@ -1,16 +1,16 @@
 // The chart: broker candles, indicators, a detected pattern, and price lines that can be dragged (stop, target, entry).
 // Built on TradingView Lightweight Charts (Apache-2.0); its attribution mark stays visible in the corner.
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import {
   CandlestickSeries, CrosshairMode, HistogramSeries, LineSeries, LineStyle, createChart, createSeriesMarkers,
-  type IChartApi, type IPriceLine, type ISeriesApi, type ISeriesMarkersPluginApi, type SeriesMarker, type Time, type UTCTimestamp,
+  type IChartApi, type IPriceLine, type ISeriesApi, type ISeriesMarkersPluginApi, type Logical, type SeriesMarker, type Time, type UTCTimestamp,
 } from "lightweight-charts";
 import type { Bar, Pattern } from "../../lib/terminal/types";
 import { atr, bollinger, closes, ema, macd, rsi } from "../../lib/terminal/indicators";
 import { fmtPrice } from "../../lib/terminal/math";
 
 export type ChartLine = {
-  id: string; price: number; tone: "entry" | "sl" | "tp" | "ghost";
+  id: string; price: number; tone: "entry" | "sl" | "tp" | "ghost" | "alert";
   /** short text on the handle or the axis, e.g. "Stop" */
   label: string;
   /** extra text after the price, e.g. "-104.20 USD" */
@@ -24,7 +24,44 @@ export const INDICATORS = [
 export type IndicatorKey = (typeof INDICATORS)[number]["key"];
 
 const C = { bg: "#000000", grid: "#111113", border: "#232326", text: "#8e8e93", up: "#2fbf71", down: "#e5484d", chrome: "#bfc3c9", ema20: "#e8c468", ema50: "#6fa8ff", ema200: "#c58bff", band: "#5c6370" };
-const toneColor = { entry: C.chrome, sl: C.down, tp: C.up, ghost: "#8e8e93" } as const;
+const toneColor = { entry: C.chrome, sl: C.down, tp: C.up, ghost: "#8e8e93", alert: "#e8c468" } as const;
+
+/** What a layer drawn over the chart (drawings, a picture for sharing) needs from it. Positions are in CSS pixels
+ *  from the top left corner of the chart box; times are bar times in seconds and may fall between two bars. */
+export type ChartView = {
+  toXY(t: number, p: number): { x: number; y: number } | null;
+  fromXY(x: number, y: number): { t: number; p: number } | null;
+  /** the area candles are drawn in: the box without the price scale on the right and without what is under the price pane */
+  plot(): { w: number; h: number };
+  /** a short text that changes whenever anything moved (scroll, zoom, price scale, size, new bar): repaint when it differs */
+  stamp(): string;
+  /** the stretch of bars on screen, as bar indexes (they can be fractional and run past either end); null while there is nothing */
+  range(): { from: number; to: number } | null;
+  /** everything the chart itself draws (candles, indicators, price lines, axes) as a canvas; null while there is nothing */
+  screenshot(): HTMLCanvasElement | null;
+};
+
+/** Where a time sits among the bars, as a bar index that can be fractional or lie past either end. */
+export function indexOfTime(bars: readonly Bar[], t: number): number {
+  const n = bars.length;
+  if (!n) return 0;
+  if (n === 1) return (t - bars[0].t) / 60;
+  if (t <= bars[0].t) return (t - bars[0].t) / Math.max(1, bars[1].t - bars[0].t);
+  if (t >= bars[n - 1].t) return n - 1 + (t - bars[n - 1].t) / Math.max(1, bars[n - 1].t - bars[n - 2].t);
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (bars[mid].t <= t) lo = mid; else hi = mid; }
+  return lo + (t - bars[lo].t) / Math.max(1, bars[hi].t - bars[lo].t);
+}
+/** The inverse of indexOfTime. */
+export function timeOfIndex(bars: readonly Bar[], i: number): number {
+  const n = bars.length;
+  if (!n) return 0;
+  if (n === 1) return bars[0].t + i * 60;
+  if (i <= 0) return bars[0].t + i * Math.max(1, bars[1].t - bars[0].t);
+  if (i >= n - 1) return bars[n - 1].t + (i - (n - 1)) * Math.max(1, bars[n - 1].t - bars[n - 2].t);
+  const lo = Math.floor(i);
+  return bars[lo].t + (i - lo) * (bars[lo + 1].t - bars[lo].t);
+}
 const T = (t: number) => t as UTCTimestamp;
 const linePoints = (bars: Bar[], values: (number | null)[]) => {
   const out: { time: UTCTimestamp; value: number }[] = [];
@@ -38,9 +75,18 @@ type Props = {
   indicators: IndicatorKey[]; pattern?: Pattern | null;
   /** shown over an empty chart */
   message?: string | null;
+  /** filled in by the chart: lets a layer on top place things by time and price */
+  view?: RefObject<ChartView | null>;
+  /** show exactly this stretch of bars instead of the newest ones (a picture of what another chart has on screen) */
+  range?: { from: number; to: number } | null;
+  /** 1 on screen. A picture for sharing is drawn bigger (2 or 3): text, candles and lines grow together. */
+  scale?: number;
+  /** layers on top of the chart (the drawing canvas) */
+  children?: ReactNode;
 };
 
-export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, message }: Props) {
+export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, message, view, range, scale = 1, children }: Props) {
+  const wide = (n: number) => Math.max(1, Math.min(4, Math.round(n * scale))) as 1 | 2 | 3 | 4;
   const box = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
   const candles = useRef<ISeriesApi<"Candlestick"> | null>(null);
@@ -61,14 +107,25 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
     if (!box.current) return;
     const c = createChart(box.current, {
       autoSize: true,
-      layout: { background: { color: C.bg }, textColor: C.text, fontFamily: "'Inter Variable', system-ui, sans-serif", fontSize: 12, attributionLogo: true, panes: { separatorColor: C.border, separatorHoverColor: "#2c2c30", enableResize: true } },
+      layout: { background: { color: C.bg }, textColor: C.text, fontFamily: "'Inter Variable', system-ui, sans-serif", fontSize: Math.round(12 * scale), attributionLogo: true, panes: { separatorColor: C.border, separatorHoverColor: "#2c2c30", enableResize: true } },
       grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid } },
       rightPriceScale: { borderColor: C.border, scaleMargins: { top: 0.08, bottom: 0.08 } },
-      timeScale: { borderColor: C.border, timeVisible: true, secondsVisible: false, rightOffset: 8 },
+      timeScale: { borderColor: C.border, timeVisible: true, secondsVisible: false, rightOffset: 8, barSpacing: 6 * scale },
       crosshair: { mode: CrosshairMode.Normal, vertLine: { color: "#3a3a3f", labelBackgroundColor: "#232326" }, horzLine: { color: "#3a3a3f", labelBackgroundColor: "#232326" } },
     });
     const s = c.addSeries(CandlestickSeries, { upColor: C.up, downColor: C.down, borderVisible: false, wickUpColor: C.up, wickDownColor: C.down, priceLineColor: "#4a4a50" });
     chart.current = c; candles.current = s;
+    if (view) {
+      const ends = () => { const ts = c.timeScale(), x0 = ts.logicalToCoordinate(0 as Logical), x1 = ts.logicalToCoordinate(1 as Logical); return x0 == null || x1 == null || x1 === x0 ? null : { x0, dx: x1 - x0 }; };
+      view.current = {
+        toXY: (t, p) => { const e = ends(), y = s.priceToCoordinate(p); return e && y != null && barsRef.current.length ? { x: e.x0 + indexOfTime(barsRef.current, t) * e.dx, y } : null; },
+        fromXY: (x, y) => { const e = ends(), p = s.coordinateToPrice(y); return e && p != null && barsRef.current.length ? { t: timeOfIndex(barsRef.current, (x - e.x0) / e.dx), p } : null; },
+        plot: () => ({ w: c.timeScale().width(), h: c.panes()[0]?.getHeight() ?? 0 }),
+        stamp: () => { const e = ends(), l = barsRef.current[barsRef.current.length - 1]; return e && l ? `${e.x0.toFixed(1)}|${e.dx.toFixed(3)}|${s.priceToCoordinate(l.c)?.toFixed(1)}|${s.priceToCoordinate(l.c * 1.01)?.toFixed(1)}|${c.timeScale().width()}|${c.panes()[0]?.getHeight()}|${barsRef.current.length}|${l.t}` : ""; },
+        range: () => { const r = barsRef.current.length ? c.timeScale().getVisibleLogicalRange() : null; return r ? { from: r.from, to: r.to } : null; },
+        screenshot: () => (barsRef.current.length ? c.takeScreenshot() : null),
+      };
+    }
     c.subscribeCrosshairMove((p) => {
       if (!legend.current) return;
       const d = p.time != null ? (p.seriesData.get(s) as { open?: number; high?: number; low?: number; close?: number } | undefined) : undefined;
@@ -90,7 +147,7 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
     };
     raf = requestAnimationFrame(place);
     const lines0 = priceLines.current, handles0 = handles.current;
-    return () => { cancelAnimationFrame(raf); c.remove(); chart.current = null; candles.current = null; extra.current = []; patternSeries.current = []; markers.current = null; lines0.clear(); handles0.clear(); shown.current = { first: 0, last: 0, len: 0 }; };
+    return () => { cancelAnimationFrame(raf); if (view) view.current = null; c.remove(); chart.current = null; candles.current = null; extra.current = []; patternSeries.current = []; markers.current = null; lines0.clear(); handles0.clear(); shown.current = { first: 0, last: 0, len: 0 }; };
   }, []);
 
   const digitsRef = useRef(digits); digitsRef.current = digits;
@@ -108,7 +165,7 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
       s.update(row(bars[n - 1]));
     } else {
       s.setData(bars.map(row));
-      if (n) { chart.current?.timeScale().scrollToRealTime(); if (legend.current) { const l = bars[n - 1]; legend.current.textContent = `O ${l.o.toFixed(digits)}  H ${l.h.toFixed(digits)}  L ${l.l.toFixed(digits)}  C ${l.c.toFixed(digits)}`; } }
+      if (n) { if (range) chart.current?.timeScale().setVisibleLogicalRange({ from: range.from as Logical, to: range.to as Logical }); else chart.current?.timeScale().scrollToRealTime(); if (legend.current) { const l = bars[n - 1]; legend.current.textContent = `O ${l.o.toFixed(digits)}  H ${l.h.toFixed(digits)}  L ${l.l.toFixed(digits)}  C ${l.c.toFixed(digits)}`; } }
     }
     shown.current = { first: n ? bars[0].t : 0, last: n ? bars[n - 1].t : 0, len: n };
   }, [bars, digits]);
@@ -128,7 +185,7 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
     for (const s of extra.current) c.removeSeries(s);
     extra.current = [];
     const line = (color: string, pane: number, values: (number | null)[], title?: string, width: 1 | 2 = 1) => {
-      const s = c.addSeries(LineSeries, { color, lineWidth: width, priceLineVisible: false, lastValueVisible: pane > 0, crosshairMarkerVisible: false, title }, pane);
+      const s = c.addSeries(LineSeries, { color, lineWidth: wide(width), priceLineVisible: false, lastValueVisible: pane > 0, crosshairMarkerVisible: false, title }, pane);
       s.setData(linePoints(bars, values)); extra.current.push(s);
     };
     if (computed.ema20) line(C.ema20, 0, computed.ema20);
@@ -166,7 +223,7 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
       const slope = (b.p - a.p) / (b.i - a.i), endIndex = bars.findIndex((x) => x.t === b.t), extraBars = endIndex < 0 ? 0 : bars.length - 1 - endIndex;
       const data = [{ time: T(a.t), value: a.p }, { time: T(b.t), value: b.p }];
       if (extraBars > 0 && lastT > b.t) data.push({ time: T(lastT), value: b.p + slope * extraBars });
-      const ls = c.addSeries(LineSeries, { color: "#f5f5f7", lineWidth: 2, lineStyle: l.role === "neckline" ? LineStyle.Dashed : LineStyle.Solid, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+      const ls = c.addSeries(LineSeries, { color: "#f5f5f7", lineWidth: wide(2), lineStyle: l.role === "neckline" ? LineStyle.Dashed : LineStyle.Solid, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
       ls.setData(data); patternSeries.current.push(ls);
     }
     const marks: SeriesMarker<Time>[] = pattern.points.map((p, i) => {
@@ -183,7 +240,7 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
     for (const l of lines) {
       seen.add(l.id);
       const price = moving && moving.id === l.id ? moving.price : l.price;
-      const opts = { price, color: toneColor[l.tone], lineWidth: 1 as const, lineStyle: l.tone === "ghost" ? LineStyle.SparseDotted : l.tone === "entry" ? LineStyle.Solid : LineStyle.Dashed, axisLabelVisible: true, title: l.draggable ? "" : l.label };
+      const opts = { price, color: toneColor[l.tone], lineWidth: wide(1), lineStyle: l.tone === "ghost" ? LineStyle.SparseDotted : l.tone === "entry" ? LineStyle.Solid : LineStyle.Dashed, axisLabelVisible: true, title: l.draggable ? "" : l.label };
       const have = priceLines.current.get(l.id);
       if (have) have.applyOptions(opts); else priceLines.current.set(l.id, s.createPriceLine(opts));
     }
@@ -211,7 +268,7 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
   };
 
   return (
-    <div className="relative h-full min-h-[260px] w-full overflow-hidden">
+    <div className="relative h-full min-h-[150px] w-full overflow-hidden">
       <div ref={box} className="absolute inset-0" />
       <div ref={legend} aria-hidden className="pointer-events-none absolute left-3 top-2 z-[3] font-mono text-[11px] tabular text-muted" />
       {lines.filter((l) => l.draggable).map((l) => {
@@ -229,6 +286,7 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
           </button>
         );
       })}
+      {children}
       {message ? <div className="absolute inset-0 z-[2] flex items-center justify-center px-6 text-center text-[14px] text-muted">{message}</div> : null}
     </div>
   );

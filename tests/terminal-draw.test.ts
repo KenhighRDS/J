@@ -1,0 +1,206 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { DRAW_COLORS, hit, paint, simplify, tidy, type Drawing, type ToXY } from "../src/lib/terminal/draw.ts";
+
+// a pretend chart: one second is one pixel across, one unit of price is one pixel down
+const toXY: ToXY = (t, p) => ({ x: t, y: p });
+const white = DRAW_COLORS[0];
+const d = (k: Drawing["k"], pts: [number, number][], text?: string): Drawing => ({ id: `${k}-1`, k, c: white, pts: pts.map(([t, p]) => ({ t, p })), ...(text ? { text } : {}) });
+
+test("colours: five that read on black, the default first", () => {
+  assert.equal(DRAW_COLORS.length, 5);
+  assert.equal(DRAW_COLORS[0], "#f5f5f7");
+  for (const c of ["#e8c468", "#2fbf71", "#e5484d", "#6fa8ff"]) assert.ok(DRAW_COLORS.includes(c), c);
+});
+
+test("simplify: points on a straight run are dropped, both ends stay", () => {
+  const run = Array.from({ length: 50 }, (_, i) => ({ x: i, y: 0 }));
+  assert.deepEqual(simplify(run, 1), [{ x: 0, y: 0 }, { x: 49, y: 0 }]);
+});
+
+test("simplify: a corner further than eps from the line is kept, wobble within eps is not", () => {
+  const corner = [{ x: 0, y: 0 }, { x: 5, y: 0.4 }, { x: 10, y: 0 }, { x: 10, y: 5 }, { x: 10, y: 10 }];
+  assert.deepEqual(simplify(corner, 1), [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }]);
+  assert.equal(simplify(corner, 0.1).length, 4);                       // now the 0.4 wobble counts
+});
+
+test("simplify: short input and a zero eps come back whole, as a copy", () => {
+  const two = [{ x: 1, y: 2 }, { x: 3, y: 4 }];
+  const out = simplify(two, 5);
+  assert.deepEqual(out, two); assert.notEqual(out, two); assert.notEqual(out[0], two[0]);
+  assert.deepEqual(simplify([], 1), []);
+  assert.deepEqual(simplify([{ x: 1, y: 1 }], 1), [{ x: 1, y: 1 }]);
+  const three = [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 2, y: 0 }];
+  assert.equal(simplify(three, 0).length, 3);
+});
+
+test("simplify: a closed loop (ends on the same spot) keeps its shape", () => {
+  const loop = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 10 }, { x: 0, y: 0 }];
+  assert.equal(simplify(loop, 1).length, 5);
+});
+
+test("hit: a line is found within the tolerance and not beyond it, nor past its ends", () => {
+  const line = d("line", [[0, 0], [100, 0]]);
+  assert.equal(hit(line, toXY, 50, 5, 8, 500), true);
+  assert.equal(hit(line, toXY, 50, 9, 8, 500), false);
+  assert.equal(hit(line, toXY, 106, 0, 8, 500), true);
+  assert.equal(hit(line, toXY, 120, 0, 8, 500), false);
+});
+
+test("hit: a level runs across the whole plot whatever its time", () => {
+  const level = d("hline", [[9999, 40]]);
+  assert.equal(hit(level, toXY, 3, 44, 8, 500), true);
+  assert.equal(hit(level, toXY, 497, 36, 8, 500), true);
+  assert.equal(hit(level, toXY, 250, 52, 8, 500), false);
+  assert.equal(hit(level, toXY, 560, 40, 8, 500), false);                // over the price scale
+});
+
+test("hit: a pen stroke is found along any of its parts; a single dot by its spot", () => {
+  const pen = d("pen", [[0, 0], [50, 0], [50, 50]]);
+  assert.equal(hit(pen, toXY, 25, 6, 8, 500), true);
+  assert.equal(hit(pen, toXY, 56, 30, 8, 500), true);
+  assert.equal(hit(pen, toXY, 20, 30, 8, 500), false);
+  const dot = d("pen", [[10, 10]]);
+  assert.equal(hit(dot, toXY, 14, 14, 8, 500), true);
+  assert.equal(hit(dot, toXY, 30, 10, 8, 500), false);
+});
+
+test("hit: a box is found by its outline, whichever corners were drawn first", () => {
+  const box = d("rect", [[100, 100], [20, 20]]);
+  assert.equal(hit(box, toXY, 60, 24, 8, 500), true);                     // top edge
+  assert.equal(hit(box, toXY, 104, 60, 8, 500), true);                    // right edge
+  assert.equal(hit(box, toXY, 60, 60, 8, 500), false);                    // the middle
+  assert.equal(hit(box, toXY, 60, 120, 8, 500), false);                   // below
+});
+
+test("hit: text is found over its words", () => {
+  const note = d("text", [[100, 100]], "Breakout");
+  assert.equal(hit(note, toXY, 120, 100, 8, 500), true);
+  assert.equal(hit(note, toXY, 96, 104, 8, 500), true);
+  assert.equal(hit(note, toXY, 80, 100, 8, 500), false);                  // left of it
+  assert.equal(hit(note, toXY, 120, 125, 8, 500), false);                 // under it
+  assert.equal(hit(note, toXY, 300, 100, 8, 500), false);                 // past the last letter
+});
+
+test("hit: nothing is found while the chart cannot place the points, or on a drawing short of points", () => {
+  assert.equal(hit(d("line", [[0, 0], [100, 0]]), () => null, 50, 0, 8, 500), false);
+  assert.equal(hit(d("line", [[0, 0]]), toXY, 0, 0, 8, 500), false);
+  assert.equal(hit(d("rect", []), toXY, 0, 0, 8, 500), false);
+});
+
+/** A context that writes down what is asked of it. */
+function fakeCtx() {
+  const calls: string[] = [];
+  let depth = 0;
+  const state: Record<string, unknown> = { lineWidth: 1, strokeStyle: "#000", fillStyle: "#000", globalAlpha: 1, font: "10px sans-serif", lineJoin: "miter", lineCap: "butt", textBaseline: "alphabetic", textAlign: "start" };
+  const saved: Record<string, unknown>[] = [];
+  const ctx = new Proxy(state, {
+    get(target, key: string) {
+      if (key in target) return target[key];
+      return (...args: unknown[]) => {
+        calls.push(`${key}(${args.map((a) => (typeof a === "number" ? Math.round(a * 100) / 100 : a)).join(",")})`);
+        if (key === "save") { depth++; saved.push({ ...target }); }
+        if (key === "restore") { depth--; Object.assign(target, saved.pop()); }
+      };
+    },
+  });
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, calls, state, depth: () => depth };
+}
+
+test("paint: every kind draws, inside a clip on the plot, and the context comes back as it was", () => {
+  const { ctx, calls, state, depth } = fakeCtx();
+  const before = { ...state };
+  const items: Drawing[] = [
+    { ...d("pen", [[10, 10], [20, 30], [40, 20], [60, 50]]), id: "a" },
+    { ...d("line", [[10, 80], [90, 60]]), id: "b" },
+    { ...d("hline", [[5, 120]]), id: "c" },
+    { ...d("rect", [[100, 100], [30, 40]]), id: "e" },
+    { ...d("text", [[50, 150]], "Hold above 2400"), id: "f" },
+    { ...d("pen", [[70, 70]]), id: "g" },
+  ];
+  paint(ctx, items, toXY, { scale: 1, w: 300, h: 200 });
+  assert.equal(calls[0], "save()");
+  assert.deepEqual(calls.slice(1, 4), ["beginPath()", "rect(0,0,300,200)", "clip()"]);
+  assert.equal(calls[calls.length - 1], "restore()");
+  assert.equal(depth(), 0);
+  assert.deepEqual(state, before);
+  assert.ok(calls.includes("quadraticCurveTo(20,30,30,25)"), "pen runs through its points");
+  assert.ok(calls.includes("moveTo(10,80)") && calls.includes("lineTo(90,60)"), "line");
+  assert.ok(calls.includes("moveTo(0,120)") && calls.includes("lineTo(300,120)"), "level spans the plot");
+  assert.ok(calls.includes("rect(30,40,70,60)"), "box, corners put in order");
+  assert.ok(calls.includes("fillText(Hold above 2400,50,150)"), "text");
+  assert.ok(calls.includes(`arc(70,70,2,0,${Math.round(Math.PI * 200) / 100})`), "a dot");
+  assert.equal(calls.filter((c) => c === "stroke()").length, 4);
+  assert.ok(!calls.some((c) => c.startsWith("clearRect")), "the caller clears");
+});
+
+test("paint: scale grows lines and text together; the marked item is stroked twice", () => {
+  const widths: number[] = [], fonts: string[] = [];
+  const { ctx, calls, state } = fakeCtx();
+  const spy = new Proxy(ctx as unknown as Record<string, unknown>, {
+    get: (t, k: string) => (k === "stroke" ? () => { widths.push(state.lineWidth as number); (t[k] as () => void)(); } : k === "fillText" ? (...a: unknown[]) => { fonts.push(state.font as string); (t[k] as (...x: unknown[]) => void)(...a); } : t[k]),
+    set: (t, k: string, v) => { t[k] = v; return true; },
+  }) as unknown as CanvasRenderingContext2D;
+  paint(spy, [{ ...d("line", [[0, 0], [50, 50]]), id: "x" }, { ...d("text", [[10, 10]], "Hi"), id: "y" }], toXY, { scale: 2, w: 100, h: 100, hot: "x" });
+  assert.deepEqual(widths, [16, 4]);                                      // the mark underneath, then the 2px line doubled
+  assert.match(fonts[0], /^500 26px "Inter Variable"/);
+  assert.equal(calls.filter((c) => c === "stroke()").length, 2);
+});
+
+test("paint: skips what the chart cannot place and what is out of sight", () => {
+  const a = fakeCtx();
+  paint(a.ctx, [d("line", [[0, 0], [50, 50]])], () => null, { scale: 1, w: 100, h: 100 });
+  assert.deepEqual(a.calls, ["save()", "beginPath()", "rect(0,0,100,100)", "clip()", "restore()"]);
+  const b = fakeCtx();
+  paint(b.ctx, [d("line", [[500, 500], [600, 600]]), d("hline", [[0, 900]]), d("text", [[-900, 50]], "gone")], toXY, { scale: 1, w: 100, h: 100 });
+  assert.equal(b.calls.length, 5);
+});
+
+test("tidy: anything that is not a list gives an empty list", () => {
+  for (const junk of [null, undefined, 7, "[]", {}, { length: 2 }]) assert.deepEqual(tidy(junk), []);
+});
+
+test("tidy: malformed items are dropped and good ones come back clean", () => {
+  const good = { id: "a", k: "line", c: "#2fbf71", pts: [{ t: 1, p: 2 }, { t: 3, p: 4 }] };
+  const out = tidy([
+    good,
+    null, 5, "x", [],
+    { ...good, id: "" }, { ...good, id: 9 }, { ...good, id: "x".repeat(65) },
+    { ...good, id: "k1", k: "circle" }, { ...good, id: "k2", k: "none" }, { ...good, id: "k3", k: "erase" },
+    { ...good, id: "c1", c: "red" }, { ...good, id: "c2", c: "url(javascript:1)" }, { ...good, id: "c3", c: null },
+    { ...good, id: "p1", pts: "nope" }, { ...good, id: "p2", pts: [{ t: 1, p: 2 }] }, { ...good, id: "p3", pts: [{ t: 1, p: 2 }, { t: NaN, p: 4 }] },
+    { ...good, id: "p4", pts: [{ t: 1, p: 2 }, { t: "3", p: 4 }] }, { ...good, id: "p5", pts: [{ t: 1, p: 2 }, { t: 3, p: Infinity }] }, { ...good, id: "p6", pts: [{ t: 1, p: 2 }, null] },
+    { id: "t1", k: "text", c: "#fff", pts: [{ t: 1, p: 2 }] }, { id: "t2", k: "text", c: "#fff", pts: [{ t: 1, p: 2 }], text: "   " }, { id: "t3", k: "text", c: "#fff", pts: [{ t: 1, p: 2 }], text: 12 },
+    { ...good },                                                           // the same id again
+    { id: "b", k: "rect", c: "#FFF", pts: [{ t: 1, p: 2, z: 9 }, { t: 3, p: 4 }, { t: 5, p: 6 }], text: "not for a box", extra: true },
+    { id: "h", k: "hline", c: "#e5484d", pts: [{ t: 0, p: 2400.5 }] },
+    { id: "pen", k: "pen", c: "#6fa8ff", pts: [{ t: 1.5, p: 2 }] },
+    { id: "t", k: "text", c: "#e8c468", pts: [{ t: 1, p: 2 }], text: "  Watch\n2400\u0007 " },
+  ]);
+  assert.deepEqual(out, [
+    { id: "a", k: "line", c: "#2fbf71", pts: [{ t: 1, p: 2 }, { t: 3, p: 4 }] },
+    { id: "b", k: "rect", c: "#FFF", pts: [{ t: 1, p: 2 }, { t: 3, p: 4 }] },
+    { id: "h", k: "hline", c: "#e5484d", pts: [{ t: 0, p: 2400.5 }] },
+    { id: "pen", k: "pen", c: "#6fa8ff", pts: [{ t: 1.5, p: 2 }] },
+    { id: "t", k: "text", c: "#e8c468", pts: [{ t: 1, p: 2 }], text: "Watch 2400" },
+  ]);
+});
+
+test("tidy: caps the number of items, the points of a pen stroke and the length of text", () => {
+  const many = Array.from({ length: 450 }, (_, i) => ({ id: `i${i}`, k: "hline", c: "#fff", pts: [{ t: 0, p: i }] }));
+  const kept = tidy(many);
+  assert.equal(kept.length, 400);
+  assert.equal(kept[0].id, "i50"); assert.equal(kept[399].id, "i449");     // the newest stay
+  const long = tidy([{ id: "s", k: "pen", c: "#fff", pts: Array.from({ length: 5001 }, (_, i) => ({ t: i, p: i })) }])[0];
+  assert.equal(long.pts.length, 2000);
+  assert.deepEqual(long.pts[0], { t: 0, p: 0 }); assert.deepEqual(long.pts[1999], { t: 5000, p: 5000 });
+  const text = tidy([{ id: "t", k: "text", c: "#fff", pts: [{ t: 0, p: 0 }], text: "x".repeat(500) }])[0];
+  assert.equal(text.text?.length, 120);
+});
+
+test("tidy: what it returns survives a second pass unchanged, and is a copy", () => {
+  const src = [{ id: "a", k: "pen", c: "#fff", pts: [{ t: 1, p: 2 }, { t: 2, p: 3 }] }];
+  const once = tidy(src), twice = tidy(once);
+  assert.deepEqual(twice, once);
+  assert.notEqual(once[0].pts[0], src[0].pts[0]);
+});
