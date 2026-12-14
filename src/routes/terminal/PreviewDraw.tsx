@@ -57,8 +57,8 @@ export default function PreviewDraw() {
     if (!last) return [];
     return [
       { id: "open", price: Number((last.c - 6).toFixed(2)), tone: "entry", label: "Buy 0.10" },
-      { id: "sl", price: Number((last.c - 21).toFixed(2)), tone: "sl", label: "Stop", draggable: true, note: "-150.00" },
-      { id: "tp", price: Number((last.c + 24).toFixed(2)), tone: "tp", label: "Target", draggable: true, note: "+300.00" },
+      { id: "sl", price: Number((last.c - 21).toFixed(2)), tone: "sl", label: "Stop", draggable: true, note: "-150.0 pips" },
+      { id: "tp", price: Number((last.c + 24).toFixed(2)), tone: "tp", label: "Target", draggable: true, note: "+300.0 pips" },
     ];
   }, [base]);
   // for the checks that drive this page from outside

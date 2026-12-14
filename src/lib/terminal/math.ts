@@ -1,5 +1,6 @@
-// Pure rules of the terminal page: money at risk, lot steps, what an order's status means, merging live bars.
+// Pure rules of the terminal page: pips and risk, lot steps, what an order's status means, merging live bars.
 import type { Bar } from "./types.ts";
+import { guessPipSize } from "../backtest.ts";
 
 export type SymbolInfo = {
   s: string; digits: number | null; point: number | null; tick_size: number | null; tick_value: number | null; contract: number | null;
@@ -26,6 +27,27 @@ export type Command = {
 export function moneyFor(sym: Pick<SymbolInfo, "tick_size" | "tick_value"> | undefined, distance: number, lots: number): number | null {
   if (!sym || !sym.tick_size || !sym.tick_value || !(lots > 0) || !Number.isFinite(distance)) return null;
   return (Math.abs(distance) / sym.tick_size) * sym.tick_value * lots;
+}
+
+/** MetaTrader keeps "name=value" of an EA input to 255 characters; with the input's name that leaves 247 for the value. */
+export const LINK_CODE_MAX = 240;
+/**
+ * What the EA needs, as one line to paste: where J is, a public API key, and the member's link key. Of the API keys
+ * given, the shortest is used: with the long (JWT) one the code is about 300 characters and MT5 cuts its end off.
+ */
+export function linkCode(url: string, apiKeys: readonly string[], key: string): string {
+  const api = apiKeys.filter(Boolean).sort((a, b) => a.length - b.length)[0] ?? "";
+  return `${url}|${api}|${key}`;
+}
+
+/**
+ * A price distance in pips, signed like the distance, to one decimal. The pip is the one J's signals use: 0.0001 on
+ * most pairs, 0.01 on yen pairs, 0.10 on gold, one point on indices. Null until MT5 has sent the symbol.
+ */
+export function pipsFor(sym: Pick<SymbolInfo, "s" | "digits"> | undefined, distance: number | null | undefined): number | null {
+  if (!sym || distance == null || !Number.isFinite(distance)) return null;
+  const pip = guessPipSize(sym.s, sym.digits ?? 5);
+  return pip > 0 ? Math.round((distance / pip) * 10) / 10 : null;
 }
 
 /** Reward divided by risk, from entry, stop and target. Null without both levels or when the stop is not a loss. */
@@ -95,8 +117,7 @@ export function lotsForRisk(a: { balance: number | null | undefined; pct: number
   if (perLot == null || !(perLot > 0)) return none("The stop is at the entry.");
   const want = (a.balance * a.pct) / 100, step = sym.vol_step || sym.vol_min, dec = Math.max(decimals(step), decimals(sym.vol_min));
   const lots = Number((Math.floor(want / perLot / step + 1e-9) * step).toFixed(dec));
-  const one = Number((perLot * sym.vol_min).toFixed(2));
-  if (lots < sym.vol_min) return none(`Too small: the smallest lot (${sym.vol_min}) already risks ${one}.`);
+  if (lots < sym.vol_min) return none(`Too small: the smallest lot (${sym.vol_min}) already risks ${(((perLot * sym.vol_min) / a.balance) * 100).toFixed(2)}% of the balance.`);
   if (a.maxLot != null && lots > a.maxLot) return none(`That needs ${lots} lots, above your limit of ${a.maxLot}. Raise the limit in Settings or lower the risk.`);
   if (sym.vol_max != null && lots > sym.vol_max) return none(`That needs ${lots} lots, more than the broker takes (${sym.vol_max}).`);
   return { lots, risk: Number((perLot * lots).toFixed(2)), why: null };
@@ -186,5 +207,5 @@ export function mergeTail(bars: Bar[], tail: Bar[]): Bar[] {
 }
 
 export const fmtPrice = (v: number | null | undefined, digits: number | null | undefined) => (v == null ? "" : v.toFixed(digits ?? 5));
-export const fmtMoney = (v: number | null | undefined, currency?: string | null) =>
-  v == null ? "" : `${v < 0 ? "-" : ""}${Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${currency ? ` ${currency}` : ""}`;
+/** "+12.5 pips", "-3.0 pips". The page shows results and distances in pips, never in money. */
+export const fmtPips = (v: number | null | undefined) => (v == null ? "" : `${v > 0 ? "+" : v < 0 ? "-" : ""}${Math.abs(v).toFixed(1)} pips`);

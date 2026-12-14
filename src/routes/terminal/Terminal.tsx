@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Sheet } from "../../components/ui";
 import { api as liveApi, TIMEFRAMES, usePolled, useTerminalState, type Notice, type TerminalApi, type Tf } from "../../lib/terminal/api";
 import { DRAW_COLORS, type Drawing, type Tool } from "../../lib/terminal/draw";
-import { fmtMoney, fmtPrice, isBusy, levelProblem, moneyFor, presetSymbols, snapPrice, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
+import { fmtPips, fmtPrice, isBusy, levelProblem, pipsFor, presetSymbols, snapPrice, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
 import { scanPatterns } from "../../lib/terminal/patterns";
 import { AlertsPanel } from "./Alerts";
 import { ChartCell, type Cell } from "./Cell";
@@ -14,7 +14,7 @@ import { Activity, Orders, Positions } from "./Dock";
 import { DrawTools } from "./Draw";
 import { Scanner, patternName, type Scan, type ScanHit } from "./Scanner";
 import { LinkSteps, SettingsPanel } from "./Setup";
-import { Ticket, emptyDraft, sizeOf, type Draft } from "./Ticket";
+import { Ticket, emptyDraft, type Draft } from "./Ticket";
 
 const load = <T,>(key: string, fallback: T): T => { try { const v = localStorage.getItem(key); return v == null ? fallback : (JSON.parse(v) as T); } catch { return fallback; } };
 const save = (key: string, value: unknown) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private mode: the choice just does not stick */ } };
@@ -185,7 +185,7 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
   const commands = useMemo(() => state?.commands ?? [], [state?.commands]);
   const sym = symbols.find((s) => s.s === symbol);
   const digits = sym?.digits ?? 2;
-  const currency = state?.account?.currency, balance = state?.account?.balance;
+  const balance = state?.account?.balance;
 
   // first visit: open the first chart there is, on every chart that has none
   useEffect(() => {
@@ -305,16 +305,15 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
 
   // lines on each chart: that symbol's trades, orders and alerts, changes still on their way to MT5, and (on the
   // chart being worked on) the ticket's draft
-  const draftLots = sizeOf(draft, sym, state?.settings?.max_lot, balance).lots ?? 0;
   const cellLines = useMemo<ChartLine[][]>(() => cells.slice(0, count).map((cell, i) => {
     const s = cell.symbol, q = symbols.find((x) => x.s === s);
     if (!s) return [];
-    const out: ChartLine[] = [], money = (dist: number, lots: number, sign: string) => { const m = lots > 0 ? moneyFor(q, dist, lots) : null; return m == null ? undefined : `${sign}${fmtMoney(m)}`; };
+    const out: ChartLine[] = [], pips = (dist: number) => fmtPips(pipsFor(q, dist)) || undefined;   // the distance to a level, signed as a result
     for (const p of positions.filter((x) => x.symbol === s)) {
       const busy = commands.some((c) => c.ticket === p.ticket && isBusy(c));
       out.push({ id: `pos:${p.ticket}:open`, price: p.price_open, tone: "entry", label: `${p.side === "buy" ? "Buy" : "Sell"} ${p.volume}` });
-      if (p.sl != null) out.push({ id: `pos:${p.ticket}:sl`, price: p.sl, tone: "sl", label: "Stop", draggable: own && !busy, note: money(p.sl - p.price_open, p.volume, (p.side === "buy" ? p.sl >= p.price_open : p.sl <= p.price_open) ? "+" : "-") });
-      if (p.tp != null) out.push({ id: `pos:${p.ticket}:tp`, price: p.tp, tone: "tp", label: "Target", draggable: own && !busy, note: money(p.tp - p.price_open, p.volume, "+") });
+      if (p.sl != null) out.push({ id: `pos:${p.ticket}:sl`, price: p.sl, tone: "sl", label: "Stop", draggable: own && !busy, note: pips(p.side === "buy" ? p.sl - p.price_open : p.price_open - p.sl) });
+      if (p.tp != null) out.push({ id: `pos:${p.ticket}:tp`, price: p.tp, tone: "tp", label: "Target", draggable: own && !busy, note: pips(p.side === "buy" ? p.tp - p.price_open : p.price_open - p.tp) });
     }
     for (const o of orders.filter((x) => x.symbol === s)) {
       const busy = commands.some((c) => c.ticket === o.ticket && isBusy(c)), side = o.type.startsWith("buy") ? "Buy" : "Sell";
@@ -330,11 +329,11 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
     if (own && i === active) {
       const entry = draft.type === "market" ? (draft.side === "buy" ? q?.ask : q?.bid) ?? null : draft.price;
       if (draft.type !== "market" && draft.price != null) out.push({ id: "draft:price", price: draft.price, tone: "entry", label: `New ${draft.side} ${draft.type}`, draggable: true });
-      if (draft.sl != null) out.push({ id: "draft:sl", price: draft.sl, tone: "sl", label: "New stop", draggable: true, note: entry != null ? money(entry - draft.sl, draftLots, "-") : undefined });
-      if (draft.tp != null) out.push({ id: "draft:tp", price: draft.tp, tone: "tp", label: "New target", draggable: true, note: entry != null ? money(draft.tp - entry, draftLots, "+") : undefined });
+      if (draft.sl != null) out.push({ id: "draft:sl", price: draft.sl, tone: "sl", label: "New stop", draggable: true, note: entry != null ? pips(-Math.abs(entry - draft.sl)) : undefined });
+      if (draft.tp != null) out.push({ id: "draft:tp", price: draft.tp, tone: "tp", label: "New target", draggable: true, note: entry != null ? pips(Math.abs(draft.tp - entry)) : undefined });
     }
     return out;
-  }), [cells, count, active, symbols, positions, orders, commands, alertList, draft, draftLots, own]);
+  }), [cells, count, active, symbols, positions, orders, commands, alertList, draft, own]);
 
   const onMove = (s: string | null) => (id: string, price: number) => {
     const [kind, ref, part] = id.split(":"), p = snapPrice(price, symbols.find((x) => x.s === s));
@@ -393,7 +392,7 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
   ];
   const tabOn = tabs.some((t) => t.key === tab) ? tab : own ? "positions" : "scanner";
   const narrowOnly = panelOnly ? "" : "lg:hidden";   // the ticket and the watchlist have their own columns on a wide page
-  const ticket = own ? <Ticket sym={sym} draft={draft} setDraft={setDraft} settings={state.settings} currency={currency} balance={balance} online={online} last={last} onSend={sendDraft} error={flash} /> : null;
+  const ticket = own ? <Ticket sym={sym} draft={draft} setDraft={setDraft} settings={state.settings} balance={balance} online={online} last={last} onSend={sendDraft} error={flash} /> : null;
   const watchlist = <Watchlist symbols={symbols} watch={watch} current={symbol} hits={scan.hits} canEdit={own} onPick={pick} onRemove={(s) => void toggleWatch(s)} onAdd={() => setPicker(true)} />;
   const emptyText = own ? "Add a symbol to the watchlist to open its chart." : "Pick a symbol from the watchlist.";
   const items = symbol ? drawn[symbol] ?? [] : [];
@@ -458,7 +457,6 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
           </>
         ) : null}
         <div className="ml-auto flex items-center gap-3 text-[13px]">
-          {own && !chartsOnly && state.account?.equity != null ? <span className="hidden text-muted sm:inline">Equity <span className="font-mono tabular text-text">{fmtMoney(state.account.equity, currency)}</span></span> : null}
           <span className="flex items-center gap-1.5" role="status"><span className={`h-2 w-2 rounded-full ${online ? "bg-buy" : "bg-sell"}`} aria-hidden /><span className={online ? "text-muted" : "text-sell"}>{online ? (own ? "MT5 online" : "Live prices") : "MT5 offline"}</span></span>
         </div>
       </header>
@@ -500,7 +498,7 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
               <div className={`min-h-[220px] ${panelOnly ? "min-h-0 flex-1 overflow-y-auto" : "lg:min-h-0 lg:flex-1 lg:overflow-y-auto"}`} role="tabpanel">
                 {tabOn === "trade" ? <div className={`mx-auto max-w-[420px] ${narrowOnly}`}>{ticket}</div> : null}
                 {tabOn === "watchlist" ? <div className={narrowOnly}>{watchlist}</div> : null}
-                {tabOn === "positions" ? <Positions positions={positions} symbols={symbols} commands={commands} currency={currency} canAct={online} onPick={pick} onModify={modifyPos} onClose={closePos} /> : null}
+                {tabOn === "positions" ? <Positions positions={positions} symbols={symbols} commands={commands} canAct={online} onPick={pick} onModify={modifyPos} onClose={closePos} /> : null}
                 {tabOn === "orders" ? <Orders orders={orders} symbols={symbols} commands={commands} canAct={online} onPick={pick} onModify={modifyOrd} onCancel={cancelOrd} /> : null}
                 {tabOn === "activity" ? <Activity commands={commands} events={state.events ?? []} symbols={symbols} /> : null}
                 {tabOn === "alerts" ? <AlertsPanel api={api} data={alertsPoll.data} symbol={symbol} sym={sym} canAdd={!!sym?.live && sym.bid != null} onChanged={refreshAlerts} onPick={pick} seed={seed} /> : null}

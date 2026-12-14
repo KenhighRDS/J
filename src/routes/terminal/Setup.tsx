@@ -1,6 +1,7 @@
 // Linking an MT5 to J, and the limits and trailing rule the EA follows.
 import { useEffect, useState } from "react";
 import { connectionCode, webRequestUrl, type Account, type Settings, type TerminalApi } from "../../lib/terminal/api";
+import { LINK_CODE_MAX } from "../../lib/terminal/math";
 import { copyText } from "../../lib/clipboard";
 import { Toggle } from "../../components/ui";
 import eaSource from "../../../ea/J_Terminal.mq5?raw";
@@ -53,6 +54,7 @@ export function LinkSteps({ api, online, account, onChanged, preview }: { api: T
         <li className={step}><span className={num}>3</span><div className="min-w-0 flex-1"><p className="text-[14px]">Make a connection code and paste it into the EA.</p>
           <p className="mt-1 text-[13px] text-muted">Drag J_Terminal onto any one chart, paste the code into "Connection code from J", and keep Algo Trading on. The code is shown once and works like a key: do not share it.</p>
           {code ? <CopyLine label="Connection code" value={code} secret /> : null}
+          {code && code.length > LINK_CODE_MAX ? <p role="alert" className="mt-2 text-[13px] leading-relaxed text-sell">This code is {code.length} characters and MT5 keeps only the first 247 of an input, so the EA will refuse it. J is missing its short public key; tell the admin.</p> : null}
           <button type="button" className={`${code ? btn : primary} mt-2`} disabled={busy} onClick={make}>{busy ? "Making…" : code || linked ? "Make a new code" : "Make connection code"}</button>
           {error ? <p role="alert" className="mt-2 text-[13px] text-sell">{error}</p> : null}</div></li>
         <li className={step}><span className={num}>4</span><div className="min-w-0 flex-1" role="status" aria-live="polite">

@@ -1,6 +1,6 @@
 // Under the chart: open trades, pending orders, and the record of what was sent and what MT5 did.
 import { useEffect, useState } from "react";
-import { fmtMoney, fmtPrice, isBusy, statusView, type Command, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
+import { fmtPips, fmtPrice, isBusy, pipsFor, statusView, type Command, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
 import type { TerminalEvent } from "../../lib/terminal/api";
 
 const th = "whitespace-nowrap px-3 py-2 text-left text-[12px] font-normal text-muted";
@@ -29,20 +29,22 @@ function LevelCell({ value, digits, label, onSave, disabled }: { value: number |
     className="focus-ring h-7 w-[92px] rounded-md border border-chrome-3 bg-black px-1.5 font-mono text-[13px] tabular outline-none" />;
 }
 
-export function Positions({ positions, symbols, commands, currency, canAct, onPick, onModify, onClose }: {
-  positions: Position[]; symbols: SymbolInfo[]; commands: Command[]; currency: string | null | undefined; canAct: boolean;
+export function Positions({ positions, symbols, commands, canAct, onPick, onModify, onClose }: {
+  positions: Position[]; symbols: SymbolInfo[]; commands: Command[]; canAct: boolean;
   onPick: (symbol: string) => void; onModify: (p: Position, sl: number | null, tp: number | null) => void; onClose: (p: Position, lots: number | null) => void;
 }) {
   const [part, setPart] = useState<{ ticket: number; lots: string } | null>(null);
   if (!positions.length) return <p className="px-4 py-6 text-[14px] text-muted">No open trades on this account.</p>;
-  const total = positions.reduce((a, p) => a + (p.profit ?? 0) + (p.swap ?? 0), 0);
+  // results in pips, from the open price to the price now: the page never shows money
+  const pipsOf = (p: Position) => (p.price_current == null ? null : pipsFor(symbols.find((s) => s.s === p.symbol), p.side === "buy" ? p.price_current - p.price_open : p.price_open - p.price_current));
+  const total = positions.reduce((a, p) => a + (pipsOf(p) ?? 0), 0);
   return (
     <div className="relative overflow-x-auto">
       <table className="w-full border-collapse">
         <thead><tr className="border-b border-border"><th className={th}>Symbol</th><th className={th}>Side</th><th className={th}>Lots</th><th className={th}>Open</th><th className={th}>Stop</th><th className={th}>Target</th><th className={th}>Price</th><th className={`${th} text-right`}>Result</th><th className={th}><span className="sr-only">Actions</span></th></tr></thead>
         <tbody>
           {positions.map((p) => {
-            const d = symbols.find((s) => s.s === p.symbol)?.digits ?? 5, busy = commands.some((c) => c.ticket === p.ticket && isBusy(c)), pl = (p.profit ?? 0) + (p.swap ?? 0);
+            const d = symbols.find((s) => s.s === p.symbol)?.digits ?? 5, busy = commands.some((c) => c.ticket === p.ticket && isBusy(c)), pl = pipsOf(p);
             return (
               <tr key={p.ticket} className="border-b border-border/60 last:border-b-0">
                 <td className="px-3 py-2"><button type="button" onClick={() => onPick(p.symbol)} className="focus-ring rounded-md text-[13px] text-text underline decoration-border underline-offset-4">{p.symbol}</button></td>
@@ -52,7 +54,7 @@ export function Positions({ positions, symbols, commands, currency, canAct, onPi
                 <td className="px-3 py-1.5"><LevelCell value={p.sl} digits={d} label={`Stop of ${p.symbol} #${p.ticket}`} disabled={!canAct || busy} onSave={(v) => onModify(p, v, p.tp)} /></td>
                 <td className="px-3 py-1.5"><LevelCell value={p.tp} digits={d} label={`Target of ${p.symbol} #${p.ticket}`} disabled={!canAct || busy} onSave={(v) => onModify(p, p.sl, v)} /></td>
                 <td className={td}>{fmtPrice(p.price_current, d)}</td>
-                <td className={`${td} text-right ${pl >= 0 ? "text-buy" : "text-sell"}`}>{pl >= 0 ? "+" : ""}{fmtMoney(pl)}</td>
+                <td className={`${td} whitespace-nowrap text-right ${pl == null ? "text-muted" : pl >= 0 ? "text-buy" : "text-sell"}`}>{pl == null ? "–" : fmtPips(pl)}</td>
                 <td className="px-3 py-1.5">
                   <div className="flex items-center justify-end gap-1.5">
                     {busy ? <span className="text-[12px] text-muted">Sending…</span> : part?.ticket === p.ticket ? (
@@ -73,7 +75,7 @@ export function Positions({ positions, symbols, commands, currency, canAct, onPi
             );
           })}
         </tbody>
-        {positions.length > 1 ? <tfoot><tr><td colSpan={7} className="px-3 py-2 text-[12px] text-muted">{positions.length} open trades</td><td className={`${td} text-right ${total >= 0 ? "text-buy" : "text-sell"}`}>{total >= 0 ? "+" : ""}{fmtMoney(total, currency)}</td><td /></tr></tfoot> : null}
+        {positions.length > 1 ? <tfoot><tr><td colSpan={7} className="px-3 py-2 text-[12px] text-muted">{positions.length} open trades</td><td className={`${td} whitespace-nowrap text-right ${total >= 0 ? "text-buy" : "text-sell"}`}>{fmtPips(Math.round(total * 10) / 10)}</td><td /></tr></tfoot> : null}
       </table>
     </div>
   );

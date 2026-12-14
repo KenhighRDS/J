@@ -1,9 +1,9 @@
 // The terminal page's talk with J: one poll for everything on screen, and one call per action.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { supabase, supabaseAnonKey, supabaseUrl } from "../supabase";
+import { supabase, supabaseAnonKey, supabasePublishableKey, supabaseUrl } from "../supabase";
 import type { Bar } from "./types";
 import { tidy, type Drawing } from "./draw";
-import { isBusy, toBars, type Command, type PendingOrder, type Position, type SymbolInfo } from "./math";
+import { isBusy, linkCode, toBars, type Command, type PendingOrder, type Position, type SymbolInfo } from "./math";
 
 export const TIMEFRAMES = ["M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1"] as const;
 export type Tf = (typeof TIMEFRAMES)[number];
@@ -66,8 +66,8 @@ export const api = {
 };
 export type TerminalApi = typeof api;
 
-/** What the EA needs, as one line to paste: where J is, the app's public key, and this member's link key. */
-export const connectionCode = (key: string) => `${supabaseUrl}|${supabaseAnonKey}|${key}`;
+/** The line to paste into the EA. See `linkCode` for why the short key matters. */
+export const connectionCode = (key: string) => linkCode(supabaseUrl, [supabasePublishableKey, supabaseAnonKey], key);
 export const webRequestUrl = supabaseUrl;
 
 /** Everything on screen, refreshed once a second while the tab is visible (three times a second while an order is on its way).

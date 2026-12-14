@@ -1,6 +1,6 @@
 // The order ticket, and the strip that shows what happened to the last order: waiting, at MT5, filled or refused.
 import { useEffect, useState } from "react";
-import { entryProblem, fmtMoney, fmtPrice, lotsForRisk, moneyFor, rMultiple, snapLots, snapPrice, statusView, type Command, type SymbolInfo } from "../../lib/terminal/math";
+import { entryProblem, fmtPips, fmtPrice, lotsForRisk, moneyFor, pipsFor, rMultiple, snapLots, snapPrice, statusView, type Command, type SymbolInfo } from "../../lib/terminal/math";
 import type { Settings } from "../../lib/terminal/api";
 
 export type Draft = {
@@ -56,8 +56,8 @@ export function StatusStrip({ command, digits }: { command: Command; digits: num
   );
 }
 
-export function Ticket({ sym, draft, setDraft, settings, currency, balance, online, last, onSend, error }: {
-  sym: SymbolInfo | undefined; draft: Draft; setDraft: (d: Draft) => void; settings: Settings | undefined; currency: string | null | undefined;
+export function Ticket({ sym, draft, setDraft, settings, balance, online, last, onSend, error }: {
+  sym: SymbolInfo | undefined; draft: Draft; setDraft: (d: Draft) => void; settings: Settings | undefined;
   balance: number | null | undefined; online: boolean; last: Command | null; onSend: (lots: number) => Promise<void>; error: string | null;
 }) {
   // The confirm step belongs to one exact order. Anything that changes the order (another chart, a line dragged
@@ -76,7 +76,10 @@ export function Ticket({ sym, draft, setDraft, settings, currency, balance, onli
   const entry = draft.type === "market" ? market ?? null : draft.price;
   const problem = !online ? "MT5 is offline." : !settings?.trading_enabled ? "Trading from J is switched off." : (byRisk && size.why) || entryProblem({ ...draft, lots, sym, maxLot: settings?.max_lot ?? null });
   const risk = entry != null && draft.sl != null && lots > 0 ? moneyFor(sym, entry - draft.sl, lots) : null;
-  const reward = entry != null && draft.tp != null && lots > 0 ? moneyFor(sym, draft.tp - entry, lots) : null;
+  // what the page shows: the stop and target as pips from the entry, the risk as a share of the balance. Never money.
+  const riskPct = risk != null && balance ? `${((risk / balance) * 100).toFixed(2)}%` : null;
+  const slPips = entry != null && draft.sl != null ? pipsFor(sym, -Math.abs(entry - draft.sl)) : null;
+  const tpPips = entry != null && draft.tp != null ? pipsFor(sym, Math.abs(draft.tp - entry)) : null;
   const r = entry != null ? rMultiple(draft.side, entry, draft.sl, draft.tp) : null;
   const set = (p: Partial<Draft>) => { setArmed(false); setDraft({ ...draft, ...p }); };
   // the confirm step lapses by itself: an armed button must not sit there waiting for a stray click
@@ -144,8 +147,8 @@ export function Ticket({ sym, draft, setDraft, settings, currency, balance, onli
           : <NumberBox label="Entry price" value={draft.price} onChange={(v) => set({ price: v })} step={tick} digits={digits} />}
       </div>
       <div className="grid grid-cols-2 gap-2">
-        <NumberBox label="Stop" value={draft.sl} onChange={(v) => set({ sl: v })} step={tick} digits={digits} placeholder="none" onClear={() => set({ sl: null })} hint={risk != null ? `-${fmtMoney(risk)}` : undefined} />
-        <NumberBox label="Target" value={draft.tp} onChange={(v) => set({ tp: v })} step={tick} digits={digits} placeholder="none" onClear={() => set({ tp: null })} hint={reward != null ? `+${fmtMoney(reward)}` : undefined} />
+        <NumberBox label="Stop" value={draft.sl} onChange={(v) => set({ sl: v })} step={tick} digits={digits} placeholder="none" onClear={() => set({ sl: null })} hint={fmtPips(slPips) || undefined} />
+        <NumberBox label="Target" value={draft.tp} onChange={(v) => set({ tp: v })} step={tick} digits={digits} placeholder="none" onClear={() => set({ tp: null })} hint={fmtPips(tpPips) || undefined} />
       </div>
       {entry != null && (draft.sl == null || draft.tp == null) ? (
         <div className="flex gap-2 text-[12px]">
@@ -154,9 +157,10 @@ export function Ticket({ sym, draft, setDraft, settings, currency, balance, onli
         </div>
       ) : null}
       <p className="min-h-[18px] text-[12px] leading-relaxed text-muted">
-        {byRisk && size.lots != null && risk != null ? <><span className="font-mono tabular text-text">{lots} lots</span> risks <span className="font-mono tabular text-text">{fmtMoney(risk, currency)}</span>{balance ? <>, {((risk / balance) * 100).toFixed(2)}% of the balance</> : null}</>
+        {byRisk && size.lots != null && riskPct ? <><span className="font-mono tabular text-text">{lots} lots</span> risks <span className="font-mono tabular text-text">{riskPct}</span> of the balance</>
           : byRisk ? null
-          : risk != null ? <>Risk <span className="font-mono tabular text-text">{fmtMoney(risk, currency)}</span>{balance ? <> ({((risk / balance) * 100).toFixed(2)}% of the balance)</> : null}</> : "No stop: the risk is open."}
+          : riskPct ? <>Risk <span className="font-mono tabular text-text">{riskPct}</span> of the balance</>
+          : slPips != null ? <>Stop <span className="font-mono tabular text-text">{Math.abs(slPips).toFixed(1)} pips</span> away</> : "No stop: the risk is open."}
         {r != null && (!byRisk || size.lots != null) ? <>, reward <span className="font-mono tabular text-text">{r.toFixed(2)}R</span></> : null}
       </p>
       <button type="button" disabled={!!problem || busy} onClick={send}

@@ -19,12 +19,12 @@
 //| here again; a stop is only ever tightened.                       |
 //+------------------------------------------------------------------+
 #property copyright "J"
-#property version   "1.10"
+#property version   "1.11"
 #property description "J Terminal link: prices and trades between this MT5 and the J web terminal."
 
 #include <Trade/Trade.mqh>
 
-#define JT_VERSION "1.10"
+#define JT_VERSION "1.11"
 
 input string InpLink           = "";       // Connection code from J (Terminal > Link MT5)
 input int    InpSlippagePoints = 30;       // Max slippage for market orders, in points
@@ -840,9 +840,16 @@ int OnInit()
    string parts[];
    string link = InpLink;
    StringTrimLeft(link); StringTrimRight(link);
-   if(StringSplit(link, '|', parts) != 3 || StringFind(parts[0], "https://") != 0 || StringLen(parts[1]) < 20 || StringLen(parts[2]) < 20)
+   int nParts = StringSplit(link, '|', parts);
+   if(nParts != 3 || StringFind(parts[0], "https://") != 0 || StringLen(parts[1]) < 20 || StringLen(parts[2]) < 20)
      {
-      Alert("J Terminal: paste the connection code from J (Terminal > Link MT5) into the EA's input.");
+      // say what is wrong with the code. MT5 keeps "name=value" of an input to 255 characters, so a long code loses its end.
+      int got = StringLen(link);
+      string why = "the code is not complete (" + IntegerToString(got) + " characters)";
+      if(got == 0) why = "the input 'Connection code from J' is empty";
+      else if(got >= 240) why = "MT5 cut the code off at " + IntegerToString(got) + " characters. Make a new code in J, it is shorter now";
+      Alert("J Terminal: ", why, ". Paste the connection code from J (Terminal > Settings) into the EA's input.");
+      Print("J Terminal: ", why, ".");
       return INIT_PARAMETERS_INCORRECT;
      }
    g_url = parts[0] + "/rest/v1/rpc/terminal_sync"; g_anon = parts[1]; g_key = parts[2];

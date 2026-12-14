@@ -32,6 +32,8 @@ On `/terminal`, first visit:
 3. Press "Make connection code", copy it, drag J_Terminal onto any one chart and paste the code into "Connection code from J". Keep Algo Trading on.
 4. The page changes to "MT5 online" within a few seconds.
 
+The code is about 140 characters. MetaTrader keeps only the first 247 characters of an EA input, so J builds the code with its short public key (`VITE_SUPABASE_PUBLISHABLE_KEY`); built with the long one it is 301 characters, MT5 cuts the end off and the EA stops with "initializing failed with code 32767 (incorrect parameters)". From 1.11 the EA says so in the Experts tab.
+
 The connection code works like a key. It is shown once; J keeps only a fingerprint of it. "New code" in Settings replaces
 it and the old one stops working. "Unlink" removes the link and everything J stored from that MT5.
 
@@ -99,9 +101,17 @@ The symbol list is everything the broker offers, not only what MT5's Market Watc
 
 "Draw" opens the tools: pen, straight line, level, box, text and an eraser, in five colours, with undo and clear. Drawings are tied to time and price, so they stay on their candles when the chart moves or the timeframe changes. They are saved per symbol for your account and show in every window and layout of that symbol. Up to 400 per symbol.
 
+## Pips, not money
+
+The page never shows an amount of money. An open trade's result is the distance in pips from its open price to the price now; the total under the table is the plain sum of those pips, whatever the lot sizes. Stop and target lines, and the ticket's stop and target boxes, show their distance from the entry in pips. Risk is shown as a share of the balance. The equity figure is gone from the top bar. Swap and commission are money and are not shown; MT5 has them.
+
+A pip is the one J's signals use: 0.0001 on most pairs, 0.01 on yen pairs, 0.10 on gold, 0.01 on silver, one point on indices and crypto.
+
+Two things still involve money. "Risk %" needs the balance to work out the lots, but only the percentage is shown. The daily loss limit in Settings is typed in the account currency, because the EA enforces it against the broker's closed results.
+
 ## Risk in percent
 
-In the ticket, "Risk %" replaces the lot size: enter the share of the balance the trade may lose, set the stop, and J works out the lots from the distance to the stop and the broker's tick value. The result is rounded down to the broker's lot step, so the real risk is never above what was asked; the ticket shows the lots and the money before anything is sent, and the confirm step holds the lots it showed. It needs a stop, refuses more than 10% per trade and respects the largest-lot limit. The basis is the account balance MT5 reports. Slippage and gaps can make the real loss larger than the number shown.
+In the ticket, "Risk %" replaces the lot size: enter the share of the balance the trade may lose, set the stop, and J works out the lots from the distance to the stop and the broker's tick value. The result is rounded down to the broker's lot step, so the real risk is never above what was asked; the ticket shows the lots and the share of the balance at risk before anything is sent, and the confirm step holds the lots it showed. It needs a stop, refuses more than 10% per trade and respects the largest-lot limit. The basis is the account balance MT5 reports. Slippage and gaps can make the real loss larger than the number shown.
 
 ## Alerts
 

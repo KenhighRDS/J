@@ -102,7 +102,7 @@ export function ShareChart(props: {
   // the picture is of the moment the dialog opened: a price ticking underneath must not redraw it every second
   const [snap] = useState(() => ({
     symbol: props.symbol, tf: props.tf, bars: props.bars, digits: props.digits, tick: props.tick, indicators: props.indicators, pattern: props.pattern, drawings: props.drawings, range: props.range ?? null,
-    // price levels only: money notes go, lot sizes come off the labels ("Buy 0.10" becomes "Buy"), and a change still on its way is left out
+    // price levels only: the notes beside them go, lot sizes come off the labels ("Buy 0.10" becomes "Buy"), and a change still on its way is left out
     lines: props.lines.filter((l) => l.tone !== "ghost").map((l): ChartLine => ({ id: l.id, price: l.price, tone: l.tone, label: l.label.replace(/\s+\d+(?:[.,]\d+)?\s*$/, ""), draggable: false })),
   }));
   const [format, setFormat] = useState<Format>("post");

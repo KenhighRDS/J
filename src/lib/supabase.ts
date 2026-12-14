@@ -4,6 +4,8 @@ import { isNative } from "./platform";
 
 export const supabaseUrl = import.meta.env.VITE_SUPABASE_URL ?? "";
 export const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY ?? "";
+/** The short public key (sb_publishable_...). Optional; the terminal's MT5 connection code needs it to fit in an EA input. */
+export const supabasePublishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? "";
 export const isConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 
 /** Survives WebView storage clears in the APK. */

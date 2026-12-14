@@ -1,11 +1,35 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FX_PAIRS, entryProblem, levelProblem, lotsForRisk, mergeTail, presetSymbols, moneyFor, rMultiple, snapLots, snapPrice, statusView, toBars, type Command, type SymbolInfo } from "../src/lib/terminal/math.ts";
+import { FX_PAIRS, LINK_CODE_MAX, entryProblem, fmtPips, linkCode, levelProblem, lotsForRisk, mergeTail, pipsFor, presetSymbols, moneyFor, rMultiple, snapLots, snapPrice, statusView, toBars, type Command, type SymbolInfo } from "../src/lib/terminal/math.ts";
 import { accessLine, hasForex, homeFor } from "../src/lib/channels.ts";
 
 const xau: SymbolInfo = { s: "XAUUSD", digits: 2, point: 0.01, tick_size: 0.01, tick_value: 1, contract: 100, vol_min: 0.01, vol_max: 100, vol_step: 0.01, stops: 0, bid: 2400.0, ask: 2400.3, qt: 1, live: true };
 const cmd = (p: Partial<Command>): Command => ({ id: "c1", kind: "market", symbol: "XAUUSD", side: "buy", order_type: "market", volume: 0.1, price: null, sl: null, tp: null, ticket: null,
   status: "queued", created_at: "2026-12-14T10:00:00.000Z", expires_at: "2026-12-14T10:00:08.000Z", sent_at: null, done_at: null, retcode: null, message: null, fill_price: null, fill_volume: null, ...p });
+
+test("connection code: built with the short key so MT5 does not cut it", () => {
+  const url = "https://abcdefghijklmnopqrst.supabase.co", key = `jx_${"a".repeat(48)}`, long = `eyJ${"x".repeat(205)}`, short = `sb_publishable_${"y".repeat(31)}`;
+  assert.equal(linkCode(url, [short, long], key), `${url}|${short}|${key}`);
+  assert.equal(linkCode(url, [long, short], key), `${url}|${short}|${key}`);            // whatever the order, the short one
+  assert.equal(linkCode(url, ["", long], key), `${url}|${long}|${key}`);                // no short key configured: the long one, and the page warns
+  assert.ok(linkCode(url, [short, long], key).length <= LINK_CODE_MAX);
+  assert.ok(linkCode(url, ["", long], key).length > LINK_CODE_MAX);                     // 301 characters: this is the code MT5 cut
+});
+
+test("pips: a distance in the symbol's own pip, signed, to one decimal", () => {
+  assert.equal(pipsFor(xau, 2.5), 25);                                   // gold: one pip is 0.10
+  assert.equal(pipsFor(xau, -1.23), -12.3);
+  assert.equal(pipsFor({ s: "EURUSD", digits: 5 }, 0.00123), 12.3);      // five digits: one pip is ten points
+  assert.equal(pipsFor({ s: "EURUSD.m", digits: 4 }, -0.0020), -20);
+  assert.equal(pipsFor({ s: "USDJPY", digits: 3 }, 0.456), 45.6);        // yen pairs: one pip is 0.01
+  assert.equal(pipsFor({ s: "GER40", digits: 1 }, 35.5), 35.5);          // an index: one pip is one point
+  assert.equal(pipsFor(undefined, 1), null);                             // MT5 has not sent the symbol: say nothing
+  assert.equal(pipsFor(xau, null), null);
+  assert.equal(fmtPips(25), "+25.0 pips");
+  assert.equal(fmtPips(-12.3), "-12.3 pips");
+  assert.equal(fmtPips(0), "0.0 pips");
+  assert.equal(fmtPips(null), "");
+});
 
 test("money at risk: distance in ticks times tick value times lots", () => {
   assert.equal(moneyFor(xau, 10, 0.1), 100);                 // 10.00 = 1000 ticks x 1.00 x 0.1 lot
@@ -102,7 +126,7 @@ test("risk in percent gives the lot size, rounded down so the risk is never abov
   assert.deepEqual(lotsForRisk({ balance: 10_000, pct: 1, entry: 2400, sl: 2387, sym: xau }), { lots: 0.07, risk: 91, why: null });
   assert.equal(lotsForRisk({ balance: 10_000, pct: 1, entry: 2400, sl: 2413, sym: xau }).lots, 0.07);                 // a sell: the distance has no sign
   assert.match(lotsForRisk({ balance: 10_000, pct: 1, entry: 2400, sl: null, sym: xau }).why!, /Set a stop/);
-  assert.match(lotsForRisk({ balance: 200, pct: 0.5, entry: 2400, sl: 2380, sym: xau }).why!, /smallest lot \(0\.01\) already risks 20/);
+  assert.match(lotsForRisk({ balance: 200, pct: 0.5, entry: 2400, sl: 2380, sym: xau }).why!, /smallest lot \(0\.01\) already risks 10\.00% of the balance/);
   assert.match(lotsForRisk({ balance: 10_000, pct: 2, entry: 2400, sl: 2390, sym: xau, maxLot: 0.1 }).why!, /needs 0\.2 lots, above your limit of 0\.1/);
   assert.match(lotsForRisk({ balance: null, pct: 1, entry: 2400, sl: 2390, sym: xau }).why!, /balance/);
   assert.match(lotsForRisk({ balance: 10_000, pct: 25, entry: 2400, sl: 2390, sym: xau }).why!, /10%/);
