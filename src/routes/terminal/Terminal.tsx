@@ -6,7 +6,7 @@ import { Sheet } from "../../components/ui";
 import { api as liveApi, HISTORY_EA, TIMEFRAMES, usePolled, useTerminalState, type Notice, type TerminalApi, type Tf } from "../../lib/terminal/api";
 import { DRAW_COLORS, type Drawing, type Tool } from "../../lib/terminal/draw";
 import { closedPips, fmtPips, fmtPrice, isBusy, levelProblem, pipsFor, presetSymbols, snapPrice, versionAtLeast, type ClosedTrade, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
-import { PANELS_CHANNEL, readPanelMsg, type PanelMsg } from "../../lib/terminal/panels";
+import { PANELS_CHANNEL, readHit, readPanelMsg, type PanelMsg } from "../../lib/terminal/panels";
 import { scanPatterns } from "../../lib/terminal/patterns";
 import { AlertsPanel } from "./Alerts";
 import { ChartCell, type Cell } from "./Cell";
@@ -28,10 +28,15 @@ const TABS = ["trade", "positions", "orders", "history", "activity", "alerts", "
 type Tab = (typeof TABS)[number];
 type Layout = 1 | 2 | 4;
 /** A window of its own: charts only, or the panels only. Read once from the address. */
-type Pop = { kind: "chart"; symbol: string | null; tf: Tf } | { kind: "panel"; symbol: string | null; tab: Tab } | null;
+type Pop = { kind: "chart"; symbol: string | null; tf: Tf; hit: ScanHit | null } | { kind: "panel"; symbol: string | null; tab: Tab } | null;
 function readPop(): Pop {
   const q = new URLSearchParams(window.location.search), kind = q.get("pop"), s = q.get("s"), tf = q.get("tf"), tab = q.get("tab");
-  if (kind === "chart") return { kind, symbol: s, tf: isTf(tf) ? tf : "H1" };
+  if (kind === "chart") {
+    // a shape that was on the chart when the window was opened comes along in the address
+    let hit: ScanHit | null = null;
+    try { const h = readHit(JSON.parse(q.get("hit") ?? "null")) as ScanHit | null; if (h && h.symbol === s && h.tf === tf && isTf(h.tf)) hit = h; } catch { /* a cut-off address: the chart opens without the shape */ }
+    return { kind, symbol: s, tf: isTf(tf) ? tf : "H1", hit };
+  }
   if (kind === "panel") return { kind, symbol: s, tab: (TABS as readonly string[]).includes(tab ?? "") ? (tab as Tab) : "positions" };
   return null;
 }
@@ -158,9 +163,12 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
   const [lastId, setLastId] = useState<string | null>(null);
   const [picker, setPicker] = useState(false);
   const [scan, setScan] = useState<Scan>({ tf: "H1", running: false, done: 0, total: 0, hits: [], missing: [], at: null });
-  const [shown, setShown] = useState<ScanHit | null>(null);
+  const [shown, setShown] = useState<ScanHit | null>(pop?.kind === "chart" ? pop.hit : null);
   // the stretch of a chart the page was last asked to show: a found shape (on its timeframe) or a past trade (on any)
-  const [focus, setFocus] = useState<(ChartFocus & { symbol: string; tf: Tf | null; deal?: number }) | null>(null);
+  const [focus, setFocus] = useState<(ChartFocus & { symbol: string; tf: Tf | null; deal?: number }) | null>(() => {
+    const h = pop?.kind === "chart" ? pop.hit : null, pts = h?.pattern.points ?? [];
+    return h && pts.length ? { symbol: h.symbol, tf: h.tf, from: pts[0].t, to: pts[pts.length - 1].t, n: 1 } : null;
+  });
   const [histMarks, setHistMarks] = useState(() => load<boolean>("jt.histMarks", true) !== false);
   const [tool, setTool] = useState<Tool>("none");
   const [color, setColor] = useState<string>(DRAW_COLORS[0]);
@@ -173,10 +181,17 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
   // the panels in a window of their own: the main page then leaves them out, unless it is asked to show them too
   const [panelOut, setPanelOut] = useState(false);
   const [dockHere, setDockHere] = useState(false);
+  // the watchlist and the ticket beside the charts can be put away; a chart window starts without them
+  const sideKey = pop ? "jt.side.window" : "jt.side";
+  const [side, setSide] = useState(() => {
+    const s = load<{ watch?: unknown; ticket?: unknown } | null>(sideKey, null);
+    return { watch: typeof s?.watch === "boolean" ? s.watch : !pop, ticket: typeof s?.ticket === "boolean" ? s.ticket : !pop };
+  });
+  const toggleSide = (k: "watch" | "ticket") => { const next = { ...side, [k]: !side[k] }; setSide(next); save(sideKey, next); };
   const root = useRef<HTMLDivElement>(null);
 
   // a phone shows one chart; the others keep their place for a wider screen
-  const roomy = useMedia("(min-width: 768px)"), wide = useMedia("(min-width: 1024px)");
+  const roomy = useMedia("(min-width: 768px)"), sideFits = useMedia(pop ? "(min-width: 640px)" : "(min-width: 1024px)");
   const count = pop?.kind === "panel" ? 1 : roomy ? layout : 1;
   const active = Math.min(activeIdx, count - 1);
   const symbol = cells[active].symbol, tf = cells[active].tf;
@@ -250,7 +265,7 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
   };
   const openWindow = (params: Record<string, string>, name: string, w: number, h: number) => {
     const q = new URLSearchParams(window.location.search);
-    for (const k of ["pop", "s", "tf", "tab"]) q.delete(k);
+    for (const k of ["pop", "s", "tf", "tab", "hit"]) q.delete(k);
     for (const [k, v] of Object.entries(params)) q.set(k, v);
     const path = window.location.pathname === "/terminal" ? "/terminal/window" : window.location.pathname;
     const win = window.open(`${path}?${q}`, name, `popup=yes,width=${w},height=${h}`);
@@ -504,7 +519,15 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
   const alertHere = () => showTab("alerts", symbol && sym?.bid != null ? { symbol, price: sym.bid } : undefined, true);
   const dockOpen = panelOnly || !dockMin;
   const dockShut = dockAway || !dockOpen;   // the charts take the room the panels gave up
-  const flashToast = !!flash && (chartsOnly || (dockShut && !(own && wide)));   // the ticket on a wide page shows it otherwise
+  const sidesOn = chartsOn && !full, sideCls = pop ? "hidden sm:block" : "hidden lg:block";
+  const ticketSeen = own && sidesOn && side.ticket && sideFits;
+  const flashToast = !!flash && !ticketSeen && (chartsOnly || dockShut);   // the ticket shows it when it is on screen, the panels when they are
+  const hitHere = shown && shown.symbol === symbol && shown.tf === tf ? shown : null;
+  const closeShape = () => {
+    setShown(null);
+    if (pop?.kind !== "chart") return;
+    const u = new URL(window.location.href); u.searchParams.delete("hit"); window.history.replaceState(null, "", u);   // so a reload does not bring it back
+  };
   const gridShape = count === 1 ? "grid-cols-1 grid-rows-1" : count === 2 ? "grid-cols-1 grid-rows-2 @3xl:grid-cols-2 @3xl:grid-rows-1" : "grid-cols-2 grid-rows-2";
 
   return (
@@ -553,13 +576,25 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
               <button type="button" onClick={() => setShareIdx(active)} disabled={!symbol} aria-label="Share this chart as a picture" title="Share as a picture" className={`${iconBtn()} disabled:opacity-40`}>
                 <svg {...ico}><path d="M8 10V2.5M5.2 5L8 2.2 10.8 5M3 9.5v3a1 1 0 001 1h8a1 1 0 001-1v-3" /></svg>
               </button>
-              <button type="button" onClick={() => openWindow({ pop: "chart", s: symbol ?? "", tf }, `jt-chart-${Date.now()}`, 1100, 720)} aria-label="Open this chart in a new window" title="New window" className={`${iconBtn()} hidden md:grid`}>
+              <button type="button" onClick={() => openWindow({ pop: "chart", s: symbol ?? "", tf, ...(hitHere ? { hit: JSON.stringify(hitHere) } : {}) }, `jt-chart-${Date.now()}`, 1200, 720)} aria-label="Open this chart in a new window" title="New window" className={`${iconBtn()} hidden md:grid`}>
                 <svg {...ico}><rect x="2" y="5" width="9" height="8.5" rx="1.5" /><path d="M5.5 5V3.5a1 1 0 011-1H13a1 1 0 011 1V10a1 1 0 01-1 1h-2" /></svg>
               </button>
               {document.fullscreenEnabled ? (
                 <button type="button" onClick={toggleFull} aria-label={full ? "Leave full screen" : count > 1 ? `Show the ${count} charts on the full screen` : "Show the chart on the full screen"} title={full ? "Leave full screen" : "Full screen"} className={iconBtn(full)}>
                   <svg {...ico}>{full ? <path d="M6 2.5V6H2.5M10 2.5V6h3.5M6 13.5V10H2.5M10 13.5V10h3.5" /> : <path d="M2.5 6V2.5H6M13.5 6V2.5H10M2.5 10v3.5H6M13.5 10v3.5H10" />}</svg>
                 </button>
+              ) : null}
+              {sidesOn ? (
+                <div className={`items-center gap-0.5 ${pop ? "hidden sm:flex" : "hidden lg:flex"}`} role="group" aria-label="Beside the charts">
+                  <button type="button" aria-pressed={side.watch} onClick={() => toggleSide("watch")} aria-label={side.watch ? "Hide the watchlist" : "Show the watchlist"} title={side.watch ? "Hide the watchlist" : "Show the watchlist"} className={iconBtn(side.watch)}>
+                    <svg {...ico}><rect x="2.5" y="3" width="11" height="10" rx="1.5" /><path d="M6.5 3v10" /><path d="M4.5 6v4" strokeWidth="2.2" /></svg>
+                  </button>
+                  {own ? (
+                    <button type="button" aria-pressed={side.ticket} onClick={() => toggleSide("ticket")} aria-label={side.ticket ? "Hide the order ticket" : "Show the order ticket"} title={side.ticket ? "Hide the order ticket" : "Show the order ticket"} className={iconBtn(side.ticket)}>
+                      <svg {...ico}><rect x="2.5" y="3" width="11" height="10" rx="1.5" /><path d="M9.5 3v10" /><path d="M11.5 6v4" strokeWidth="2.2" /></svg>
+                    </button>
+                  ) : null}
+                </div>
               ) : null}
             </div>
           </>
@@ -572,8 +607,8 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
       {own && online && state.settings && !state.settings.trading_enabled && !chartsOnly ? (
         <p className="shrink-0 border-b border-border bg-surface px-3 py-2 text-[13px] text-muted">New trades from J are off. <button type="button" className="focus-ring rounded text-text underline decoration-border underline-offset-4" onClick={() => showTab("settings", undefined, true)}>Open settings</button> to switch them on.</p>
       ) : null}
-      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-        {!chartsOnly && !panelOnly ? <aside className="hidden w-[224px] shrink-0 border-r border-border lg:block" aria-label="Watchlist">{watchlist}</aside> : null}
+      <div className={`flex min-h-0 flex-1 flex-col ${pop ? "sm:flex-row" : "lg:flex-row"}`}>
+        {sidesOn && side.watch ? <aside className={`${sideCls} w-[224px] shrink-0 border-r border-border`} aria-label="Watchlist">{watchlist}</aside> : null}
         <div className="flex min-w-0 flex-1 flex-col">
           {chartsOn ? (
             <div id="jt-charts" className={`@container relative scroll-mt-24 ${chartsOnly ? "min-h-0 flex-1" : dockShut ? `${count > 1 ? "min-h-[78vh]" : "min-h-[52vh]"} flex-1 lg:min-h-0` : `${count > 1 ? "h-[78vh]" : "h-[52vh]"} min-h-[300px] shrink-0 lg:h-auto lg:min-h-0 lg:flex-1`}`}>
@@ -582,7 +617,7 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
                   const q = symbols.find((x) => x.s === cell.symbol);
                   return (
                     <ChartCell key={i} api={api} cell={cell} linked={linked} sym={q} tail={tailFor(cell, i)} indicators={indicators} lines={cellLines[i] ?? []} onMove={onMove(cell.symbol)}
-                      pattern={shown && shown.symbol === cell.symbol && shown.tf === cell.tf ? shown.pattern : null} onPatternClose={() => setShown(null)}
+                      pattern={shown && shown.symbol === cell.symbol && shown.tf === cell.tf ? shown.pattern : null} onPatternClose={closeShape}
                       focus={focus && focus.symbol === cell.symbol && (focus.tf == null || focus.tf === cell.tf) ? focus : null} trades={cellTrades[i] ?? []}
                       drawings={cell.symbol ? drawn[cell.symbol] ?? [] : []} onDraw={(next) => onDraw(cell.symbol, next)} tool={tool} color={color} onToolDone={() => setTool("none")}
                       active={i === active} multi={count > 1} onActivate={() => activate(i)} emptyText={emptyText} sharing={shareIdx === i} onShareClose={() => setShareIdx(null)} />
@@ -629,13 +664,13 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
                 {tabOn === "settings" ? (own && state.settings
                   ? <SettingsPanel api={api} settings={state.settings} account={state.account} online={online} onChanged={refresh} />
                   : <div className="p-4"><LinkSteps api={api} online={false} account={undefined} onChanged={refresh} preview={previewCode} /><p className="mt-2 max-w-[60ch] text-[13px] text-muted">Until you link your own MT5 you see the shared price feed and can use the charts and the scanner. Trading needs your own link.</p></div>) : null}
-                {flash && tabOn !== "trade" ? <p role="alert" className={`mx-3 my-2 rounded-[12px] border border-sell/50 px-3 py-2 text-[13px] text-sell ${own && !panelOnly ? "lg:hidden" : ""}`}>{flash}</p> : null}
+                {flash && tabOn !== "trade" ? <p role="alert" className={`mx-3 my-2 rounded-[12px] border border-sell/50 px-3 py-2 text-[13px] text-sell ${ticketSeen ? "hidden" : ""}`}>{flash}</p> : null}
               </div>
               ) : null}
             </section>
           ) : null}
         </div>
-        {own && !chartsOnly && !panelOnly ? <aside className="hidden w-[292px] shrink-0 overflow-y-auto border-l border-border lg:block" aria-label="Order ticket">{ticket}</aside> : null}
+        {own && sidesOn && side.ticket ? <aside className={`${sideCls} w-[292px] shrink-0 overflow-y-auto border-l border-border`} aria-label="Order ticket">{ticket}</aside> : null}
       </div>
       {toasts.length || flashToast ? (
         <div className="fixed bottom-20 right-3 z-40 flex w-[min(340px,calc(100vw-24px))] flex-col gap-2">

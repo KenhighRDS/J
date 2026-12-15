@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readPanelMsg } from "../src/lib/terminal/panels.ts";
+import { readHit, readPanelMsg } from "../src/lib/terminal/panels.ts";
 
 const hit = { symbol: "XAUUSD", tf: "H1", closedBars: 300, pattern: { kind: "rectangle", points: [{ i: 1, t: 100, p: 2400 }, { i: 9, t: 900, p: 2410 }], lines: [] } };
 const trade = { deal: 7, symbol: "EURUSD", side: "buy", closed_at: 1700000000, opened_at: 1699990000 };
@@ -29,4 +29,13 @@ test("windows: anything else is ignored", () => {
     { t: "trade", trade: { symbol: "EURUSD", deal: "7", closed_at: 1 } }, { t: "trade", trade: { ...trade, closed_at: NaN } }]) {
     assert.equal(readPanelMsg(bad), null, JSON.stringify(bad));
   }
+});
+
+test("windows: a found shape survives the trip through a new window's address, and a damaged one is dropped", () => {
+  const full = { ...hit, pattern: { ...hit.pattern, lines: [{ from: { i: 1, t: 100, p: 2400 }, to: { i: 9, t: 900, p: 2401 }, role: "support" }] } };
+  const q = new URLSearchParams({ hit: JSON.stringify(full) }).toString();
+  assert.deepEqual(readHit(JSON.parse(new URLSearchParams(q).get("hit") ?? "null")), full);
+  assert.equal(readHit(null), null);
+  assert.equal(readHit({ ...full, pattern: { ...full.pattern, lines: [{ from: { t: 100, p: 2400 }, to: null }] } }), null);
+  assert.equal(readHit({ ...full, pattern: { ...full.pattern, points: [{ t: 100 }] } }), null);
 });

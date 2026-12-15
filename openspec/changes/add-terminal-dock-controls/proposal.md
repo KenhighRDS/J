@@ -14,5 +14,12 @@ them while they are open in a window of their own, so they are not on two screen
 - Picks in the panels window (symbol, closed trade, found shape, marks on or off) are passed to the main page, which
   is where the charts are. The Alert button and "Open settings" on the main page open that panel in the window.
 
+## Added on 15 Dec (same request, second part)
+- Two buttons in the chart header put the watchlist and the order ticket away and bring them back (`jt.side`).
+- Chart windows get the same two buttons, hidden by default and remembered separately (`jt.side.window`), so the
+  ticket can be used beside a chart on another screen.
+- A chart opened in a new window carries the scanner's shape in its address (`hit`), checked by `readHit`; taking the
+  shape off removes it from the address so a reload does not bring it back.
+
 ## Not changed
 No server change. Chart windows are untouched. Layouts are still per window.
