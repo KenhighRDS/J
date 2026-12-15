@@ -6,4 +6,4 @@
 - [x] 4. Docs: `docs/terminal.md`
 - [x] 5. Published on the owner's word (14 Dec): live bundle checked for the minimise button, the slim row and the channel between the windows
 - [x] 6. Watchlist and ticket can be hidden on the main page; both can be shown in chart windows; a new chart window keeps the scanned shape. Checked at 1440 on the main page and in windows 1200, 1100 and 700 wide (order sent from a window in the simulator)
-- [ ] 7. Publish the web app when the owner says so
+- [x] 7. Published on the owner's word (15 Dec): live bundle checked for the two side buttons and the window settings
