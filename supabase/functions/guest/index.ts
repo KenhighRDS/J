@@ -40,6 +40,7 @@ async function claim(req: Request, b: Body): Promise<Response> {
     await sb.from("guest_claim_attempts").insert({ ip_hash: ipHash, ok: false });
     fail(404, "This invite code is used, expired or wrong. Ask for a new link.");
   }
+  let created: string | null = null;
   try {
     let userId = invite.guest_id, email: string;
     if (userId) {
@@ -50,7 +51,7 @@ async function claim(req: Request, b: Body): Promise<Response> {
       email = `g-${crypto.randomUUID()}@guests.invalid`;
       const { data, error } = await sb.auth.admin.createUser({ email, email_confirm: true, user_metadata: { name: invite.name, guest: true } });
       if (error || !data.user) throw new Error(error?.message ?? "could not create the guest");
-      userId = data.user.id;
+      userId = data.user.id; created = userId;
     }
     const { error: finishErr } = await sb.rpc("guest_finish_claim", { p_invite: invite.id, p_user: userId, p_platform: b.platform ?? null, p_installed: b.installed === true });
     if (finishErr) throw new Error(finishErr.message);
@@ -59,6 +60,7 @@ async function claim(req: Request, b: Body): Promise<Response> {
     await sb.from("guest_claim_attempts").insert({ ip_hash: ipHash, ok: true });
     return json({ token_hash: link.properties.hashed_token, name: invite.name });
   } catch (e) {
+    if (created) await sb.auth.admin.deleteUser(created);   // its guest row goes with it, so the code can be used again cleanly
     await sb.rpc("guest_unclaim", { p_invite: invite.id });
     console.error("guest claim", e);
     fail(500, "Could not open your access. Try again in a minute.");

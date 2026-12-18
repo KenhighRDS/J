@@ -158,3 +158,29 @@ test("a guest who ignores four nudges in a row gets no morning push", () => {
   }
   assert.ok(found);
 });
+
+test("friday's weekly recap is never lost: not on a skipped evening, not after a result push", () => {
+  const g = guest({ claimed_at: "2026-11-01T00:00:00Z", access_until: "2027-03-31T00:00:00Z" });
+  let checked = 0;
+  for (let w = 0; w < 30 && checked < 2; w++) {
+    const date = new Date(Date.UTC(2026, 11, 18 + w * 7)).toISOString().slice(0, 10);   // Fridays
+    if (slotMinute("u1", date, "evening") !== null) continue;                          // only the skipped evenings
+    checked++;
+    const start = Date.parse(`${date}T19:00:00-05:00`);
+    const sends = [];
+    for (let m = 0; m < 120; m += 5) {
+      const at = new Date(start + m * 60_000);
+      const rs = [res(`w${w}`, "win", 40, new Date(at.getTime() - 30 * 3600e3).toISOString())];
+      sends.push(...plan(at, g, [sent("welcome", "welcome", "2026-11-01T00:01:00Z")], rs, []).filter((p) => p.kind === "weekly_up"));
+    }
+    assert.ok(sends.length > 0, `weekly recap planned on ${date}`);
+  }
+  assert.equal(checked, 2);
+
+  const { at } = eveningOn(5);
+  const rs = [res("w1", "win", 80, new Date(at.getTime() - 30 * 3600e3).toISOString())];
+  const justSent = [sent("welcome", "welcome", "2026-11-01T00:01:00Z"), sent("sig:x", "win", new Date(at.getTime() - 10 * 60_000).toISOString())];
+  assert.deepEqual(plan(at, g, justSent, rs, []).filter((p) => p.slot.startsWith("day:")), []);           // waits, nothing recorded
+  const later = new Date(at.getTime() + 25 * 60_000);
+  assert.deepEqual(plan(later, g, justSent, rs, []).filter((p) => p.slot.startsWith("day:")).map((p) => p.kind), ["weekly_up"]);
+});

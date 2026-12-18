@@ -112,30 +112,31 @@ export function plan(now: Date, g: Guest, history: PastPush[], results: Result[]
   }
   const resultNow = out.some((p) => p.signal_id && p.status === "send");
 
-  // morning and evening, at this guest's own minute; some days have none
+  // morning and evening, at this guest's own minute; some days have none, but Friday always has its weekly recap
+  const week = results.filter((r) => weekStart(new Date(r.closed_at)) === weekStart(now));
+  const weekly = ny.weekday === 5 && week.length > 0;
   for (const slot of ["morning", "evening"] as const) {
     const key = `day:${ny.date}:${slot}`;
-    const at = slotMinute(g.user_id, ny.date, slot);
+    const at = slotMinute(g.user_id, ny.date, slot) ?? (slot === "evening" && weekly ? 19 * 60 + (hash32(`${g.user_id}|${ny.date}|weekly`) % 120) : null);
     if (at === null || done.has(key) || minute < at || minute >= at + 90) continue;
-    if (resultNow || !quietFor(90 * MIN)) { out.push({ slot: key, kind: slot, status: "skipped", route: "/", vars: base }); continue; }
-    if (slot === "morning") {
-      // fewer nudges for a guest who opened none of their last four
-      const nudges = [...history].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)).filter((p) => p.status === "sent" && ["morning", "evening", "stall"].includes(p.kind)).slice(0, 4);
-      const ignoring = nudges.length === 4 && nudges.every((p) => !p.opened_at);
-      out.push({ slot: key, kind: "morning", status: expired || ignoring ? "skipped" : "send", route: "/", vars: base });
+    const folded = history.filter((p) => p.status === "folded" && today(p.created_at));
+    if (slot === "evening" && (weekly || folded.length)) {
+      // a total is never dropped: it waits (within its 90 minutes) for a quiet moment after a result push
+      if (resultNow || !quietFor(20 * MIN)) continue;
+      if (weekly) {
+        const w = totals(week);
+        out.push({ slot: key, kind: w.up ? "weekly_up" : "weekly_down", status: "send", route: `/week/${weekStart(now)}`, vars: { ...base, ...w.vars } });
+      } else {
+        const d = totals(results.filter((r) => today(r.closed_at)));
+        out.push({ slot: key, kind: d.up ? "day_up" : "day_down", status: "send", route: "/r", vars: { ...base, ...d.vars } });
+      }
       continue;
     }
-    const week = results.filter((r) => weekStart(new Date(r.closed_at)) === weekStart(now));
-    const folded = history.filter((p) => p.status === "folded" && today(p.created_at));
-    if (ny.weekday === 5 && week.length) {
-      const w = totals(week);
-      out.push({ slot: key, kind: w.up ? "weekly_up" : "weekly_down", status: "send", route: `/week/${weekStart(now)}`, vars: { ...base, ...w.vars } });
-    } else if (folded.length) {
-      const d = totals(results.filter((r) => today(r.closed_at)));
-      out.push({ slot: key, kind: d.up ? "day_up" : "day_down", status: "send", route: "/r", vars: { ...base, ...d.vars } });
-    } else {
-      out.push({ slot: key, kind: "evening", status: expired ? "skipped" : "send", route: "/", vars: base });
-    }
+    if (resultNow || !quietFor(90 * MIN)) { out.push({ slot: key, kind: slot, status: "skipped", route: "/", vars: base }); continue; }
+    // fewer nudges for a guest who opened none of their last four
+    const nudges = [...history].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)).filter((p) => p.status === "sent" && ["morning", "evening", "stall"].includes(p.kind)).slice(0, 4);
+    const ignoring = slot === "morning" && nudges.length === 4 && nudges.every((p) => !p.opened_at);
+    out.push({ slot: key, kind: slot, status: expired || ignoring ? "skipped" : "send", route: "/", vars: base });
   }
 
   // a video paused for 12 hours, once per pause; a video finished, once
