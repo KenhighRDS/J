@@ -15,3 +15,14 @@ export async function checkForUpdate(): Promise<LatestJson | null> {
     return Number(j.versionCode) > Number(info.build) ? j : null;
   } catch { return null; }
 }
+
+/** The newest APK's download link (the releases page when latest.json cannot be read). */
+export async function latestApkUrl(): Promise<string> {
+  const page = import.meta.env.VITE_RELEASES_PAGE ?? "https://github.com/KenhighRDS/j-releases/releases";
+  try {
+    const res = await fetch(latestJson, { cache: "no-store" });
+    if (!res.ok) return page;
+    const j = (await res.json()) as LatestJson;
+    return typeof j.url === "string" && j.url.startsWith("https://") ? j.url : page;
+  } catch { return page; }
+}

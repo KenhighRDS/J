@@ -3,6 +3,7 @@ import { PageTitle } from "../../components/ui";
 
 const tabs = [
   { to: "/admin", label: "Users", end: true },
+  { to: "/admin/guests", label: "Guests" },
   { to: "/admin/signals", label: "Signals" },
   { to: "/admin/send", label: "Send" },
   { to: "/admin/sources", label: "EA sources" },

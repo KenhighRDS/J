@@ -37,10 +37,15 @@ pips with the before/after chart, a weekly recap picture they can share.
 ## What changes
 - **Database:** role `guest`; tables for guest invites, videos, watch progress, the message bank, the push log and
   bans. Guests read only their own rows through RPCs.
-- **Sign-in:** Supabase anonymous sign-in, turned into a guest by claiming an invite. Needs the project's anonymous
-  sign-ins switched on (a production setting, done only on the owner's word).
-- **Edge functions:** claim an invite; make a signed Bunny link for one video; a scheduler for nudges, stalls,
-  finishes, results, the weekly recap and expiry.
+- **Sign-in:** the `guest` edge function takes the one-time code, creates the guest's auth user itself
+  (`g-<uuid>@guests.invalid`, never emailed) and returns a magic-link token hash the app signs in with
+  (`verifyOtp`). Anonymous sign-ins stay off; no auth setting changes. A new link for the same guest signs their old
+  phone out.
+- **Edge functions:** claim an invite; make a signed Bunny link for one video (6 hours, the video's folder); a
+  5-minute cron tick for welcome, results (at most 3 a day, the rest folded into the evening day total), morning and
+  evening nudges (New York time, random minute, some days skipped, fewer for guests who ignore them), the Friday
+  weekly recap, a 12-hour stall, a finished video, and expiry. Expired guests keep getting results, day totals and
+  the weekly recap until the admin deletes them.
 - **App:** a guest home (install → notifications → videos), the player (HLS, watermark, resume), result and weekly
   pages with share, the rest of J as blurred placeholder screens filled with dummy content (no real data is sent to a
   guest's phone).
@@ -58,7 +63,7 @@ pips with the before/after chart, a weekly recap picture they can share.
 - A read of the Kreyòl message bank before it goes live.
 
 ## Risk
-- Anonymous sign-in creates `authenticated` users. Every existing policy and RPC must be checked so a guest reads
-  nothing a member reads (for example `settings_read` is open to every signed-in user today). Database tests cover it.
+- A guest is an `authenticated` user. Guests get their own role and status (`guest`), which no member query matches;
+  `has_channel` and `settings_read` refuse guests outright. Database tests cover what a guest can read.
 - Pushes to guests must never reach members, and member pushes never guests.
 - Screen recording on iPhone cannot be stopped; the watermark makes a leak traceable.

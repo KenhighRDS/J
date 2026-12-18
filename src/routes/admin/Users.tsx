@@ -20,7 +20,7 @@ export function Users({ me, preview }: { me: Profile; preview?: { users: UserRow
   const load = useCallback(async () => {
     if (preview) return;
     const [{ data: ps }, { data: cs }, { data: ds }, { data: us }, { data: ts }, { data: rs }] = await Promise.all([
-      supabase.from("profiles").select("*").order("created_at"),
+      supabase.from("profiles").select("*").neq("role", "guest").order("created_at"),
       supabase.from("signal_channels").select("key,label,kind,default_enabled,sort").order("sort"),
       supabase.from("devices").select("user_id,platform,last_seen"),
       supabase.rpc("admin_user_channels"),

@@ -5,6 +5,7 @@
 //   { action: "tick" }                              pg_cron every 5 minutes: welcome, results, morning/evening, weekly, stall, finished, expired pushes
 //   { action: "remove", user_id }                   admin: delete a guest completely
 //   { action: "sample", message_id }                admin: send one message to the admin's own phones, to proof-read it
+//   { action: "status" }                            admin: whether video links are signed (BUNNY_TOKEN_KEY is set)
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { handler, json, readJson, fail, isCronCall } from "../_shared/http.ts";
 import { requireUser, requireAdmin } from "../_shared/auth.ts";
@@ -186,6 +187,7 @@ Deno.serve(handler(async (req) => {
       return tick();
     case "remove": return remove(req, b);
     case "sample": return sample(req, b);
+    case "status": await requireAdmin(req); return json({ signed_links: Boolean(Deno.env.get("BUNNY_TOKEN_KEY")) });
     default: fail(400, "Unknown action");
   }
 }));

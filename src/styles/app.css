@@ -45,3 +45,11 @@ input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; }
 [data-draw-cursor="move"], [data-draw-cursor="move"] * { cursor: move !important; }
 [data-draw-cursor="ns"], [data-draw-cursor="ns"] * { cursor: ns-resize !important; }
 [data-draw-cursor="grabbing"], [data-draw-cursor="grabbing"] * { cursor: grabbing !important; }
+/* guest video scrub bar: chrome fill up to the playhead */
+.j-scrub { -webkit-appearance: none; appearance: none; height: 22px; background: transparent; cursor: pointer; }
+.j-scrub::-webkit-slider-runnable-track { height: 3px; border-radius: 3px; background: linear-gradient(90deg, #d9dbdf var(--p, 0%), rgba(255,255,255,0.18) var(--p, 0%)); }
+.j-scrub::-moz-range-track { height: 3px; border-radius: 3px; background: rgba(255,255,255,0.18); }
+.j-scrub::-moz-range-progress { height: 3px; border-radius: 3px; background: #d9dbdf; }
+.j-scrub::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5.5px; border-radius: 50%; background: #fff; }
+.j-scrub::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: #fff; }
+.j-scrub:focus-visible { outline: 2px solid #fff; outline-offset: 4px; border-radius: 4px; }

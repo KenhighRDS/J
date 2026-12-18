@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { Button, Field, Logo, Notice } from "../components/ui";
 import { lastEmail, sendCode } from "../lib/auth";
 
@@ -28,6 +28,7 @@ export function Login() {
         <Field className="mt-8" label="Email" type="email" inputMode="email" autoComplete="email" autoCapitalize="none" spellCheck={false}
           value={email} onChange={(e) => setEmail(e.target.value)} error={error} required autoFocus={!email} />
         <Button type="submit" className="mt-4" full busy={busy} disabled={!email.includes("@")}>Send code</Button>
+        <Link to="/g" className="focus-ring mt-8 self-center rounded-[10px] px-3 py-2 text-[15px] text-muted">Have an invite code?</Link>
       </form>
     </div>
   );

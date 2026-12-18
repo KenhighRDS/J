@@ -4,6 +4,7 @@ import { Sources } from "./admin/Sources";
 import { SendSignal } from "./admin/SendSignal";
 import { PushTest } from "./admin/PushTest";
 import { Users } from "./admin/Users";
+import { AdminGuests } from "./admin/Guests";
 import { AdminSignals } from "./admin/Signals";
 import { AdminSettings } from "./admin/AdminSettings";
 import { AdminReports } from "./admin/AdminReports";
@@ -24,6 +25,7 @@ export function Admin({ me }: { me: Profile }) {
     <Routes>
       <Route element={<AdminLayout />}>
         <Route index element={<Users me={me} />} />
+        <Route path="guests" element={<AdminGuests />} />
         <Route path="signals" element={<AdminSignals />} />
         <Route path="send" element={<SendSignal />} />
         <Route path="sources" element={<Sources />} />

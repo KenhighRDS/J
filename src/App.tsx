@@ -27,6 +27,9 @@ import { Settings } from "./routes/Settings";
 import { Admin } from "./routes/Admin";
 import { Logo, Spinner } from "./components/ui";
 import { isNative } from "./lib/platform";
+import { Invite } from "./routes/guest/Invite";
+import { GuestApp } from "./routes/guest/GuestApp";
+import { savedCode } from "./lib/guest";
 
 // the terminal (charts, trading) is a web page only, and loads its chart code only when it is opened
 const Terminal = lazy(() => import("./routes/terminal/Terminal").then((m) => ({ default: m.Terminal })));
@@ -58,10 +61,13 @@ export default function App() {
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/login/code" element={<Code />} />
-        <Route path="*" element={<Navigate to="/login" replace state={{ from: pathname }} />} />
+        {/* an invite link from WhatsApp; a phone that already has a code waiting goes back to it */}
+        <Route path="/g/:code?" element={<Invite />} />
+        <Route path="*" element={<Navigate to={savedCode() ? "/g" : "/login"} replace state={{ from: pathname }} />} />
       </Routes>
     );
   }
+  if (profile?.role === "guest") return <GuestApp />;   // videos and results only: no channels, no member pages
   // wait for the member's signals too: the routes below depend on them, and a notification link must not be lost meanwhile
   if (!profile || channels == null) return <div className="app-frame items-center justify-center"><Spinner /></div>;
   const home = homeFor(channels, !isNative);

@@ -1,5 +1,5 @@
-export type Role = "admin" | "subscriber";
-export type ProfileStatus = "invited" | "active" | "removed";
+export type Role = "admin" | "subscriber" | "guest";
+export type ProfileStatus = "invited" | "active" | "removed" | "guest";
 export interface Profile {
   id: string; email: string; name: string | null; role: Role; status: ProfileStatus;
   balance: number | null; balance_currency: string | null; risk_pct: number; balance_source: "manual" | "tracker";
