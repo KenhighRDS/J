@@ -727,5 +727,105 @@ reset role;
 do $$ begin
   assert (select count(*) = 2 from public.terminal_notice_recipients((select min(id) from public.terminal_notices)) u), 'now the member with the switch is a recipient too';
 end $$;
+-- ---------------------------------------------------------------------------------------------------------------
+-- guests: invite link, claim, what a guest can and cannot read, progress, bans
+set role authenticated; set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+do $$ declare ok boolean := false; begin
+  begin perform public.admin_guest_invite('Nope'); exception when others then ok := sqlerrm = 'admin only'; end;
+  assert ok, 'a member cannot make guest links';
+  ok := false;
+  begin perform public.guest_me(); exception when others then ok := sqlerrm = 'not a guest'; end;
+  assert ok, 'a member is not a guest';
+end $$;
+set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+select public.admin_guest_invite('Ti Jak') ->> 'code' as guest_code \gset
+select public.admin_guest_video_save(null, 'Leson 1', 'https://vz-test.b-cdn.net/abc/playlist.m3u8') as guest_video \gset
+do $$ declare ok boolean := false; begin
+  assert jsonb_array_length(public.admin_guests() -> 'invites') = 1, 'the new link is waiting';
+  begin perform public.admin_guest_video_save(null, 'Bad', 'http://x.test/a.m3u8'); exception when others then ok := sqlerrm like 'paste the video%'; end;
+  assert ok, 'only https video links';
+end $$;
+reset role;
+select set_config('t.guest_code', :'guest_code', false) \g /dev/null
+do $$ begin
+  assert current_setting('t.guest_code') ~ '^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8}$', 'an 8-character code without look-alike letters';
+end $$;
+-- the server takes the code (typed in lower case with a dash) once, makes the user and finishes the claim
+select (public.guest_take_invite(lower(substr(:'guest_code', 1, 4)) || '-' || lower(substr(:'guest_code', 5)))).id as guest_invite \gset
+do $$ begin
+  assert (public.guest_take_invite(current_setting('t.guest_code'))).id is null, 'a code works once';
+end $$;
+insert into auth.users (id, email) values ('99999999-9999-9999-9999-999999999999', 'g-test@guests.invalid');
+select public.guest_finish_claim(:'guest_invite', '99999999-9999-9999-9999-999999999999', 'ios', true);
+do $$ begin
+  assert (select role = 'guest' and status = 'guest' and name = 'Ti Jak' from public.profiles where id = '99999999-9999-9999-9999-999999999999'), 'the profile is a guest';
+  assert (select access_until between now() + interval '71 hours' and now() + interval '73 hours' and platform = 'ios' and installed from public.guests where user_id = '99999999-9999-9999-9999-999999999999'), '3 days from the claim';
+  assert not exists (select 1 from public.channel_users('usdjpy') u where u = '99999999-9999-9999-9999-999999999999'), 'a guest gets no signals';
+  assert not public.has_channel('99999999-9999-9999-9999-999999999999', 'usdjpy') and not public.has_channel('99999999-9999-9999-9999-999999999999', 'gold'), 'and no channel, whatever the defaults';
+end $$;
+-- a closed signal and a test signal: the guest sees the first, in pips, without its levels
+update public.signals set status = 'closed', outcome = 'win', result_pips = 52.5, close_reason = 'tp', closed_at = now() - interval '1 hour' where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+set role authenticated; set request.jwt.claim.sub = '99999999-9999-9999-9999-999999999999';
+do $$ declare me jsonb := public.guest_me(); r jsonb := public.guest_results(); ok boolean := false; begin
+  assert me ->> 'name' = 'Ti Jak' and (me ->> 'expired')::boolean = false and (me ->> 'devices')::int = 0, 'the guest reads their own state';
+  assert jsonb_array_length(me -> 'videos') = 1, 'and the videos';
+  assert jsonb_array_length(r) = 1 and (r -> 0 ->> 'pips')::numeric = 52.5 and r -> 0 ->> 'outcome' = 'win', 'the closed signal is a result';
+  assert not (r -> 0 ? 'entry') and not (r -> 0 ? 'sl') and not (r -> 0 ? 'tp'), 'without entry, stop or target';
+  assert (select count(*) from public.signals) = 0 and (select count(*) from public.receipts) = 0, 'no signal or receipt through the tables';
+  assert (select count(*) from public.settings) = 0, 'no members'' settings';
+  assert (select count(*) from public.profiles) = 1, 'only their own profile';
+  assert coalesce(cardinality(public.my_channels()), 0) = 0, 'no channels';
+  begin perform public.terminal_state(); exception when others then ok := sqlerrm like 'no terminal access%'; end;
+  assert ok, 'no terminal';
+  ok := false;
+  assert (public.guest_week(date_trunc('week', now() at time zone 'America/New_York')::date) ->> 'wins')::int = 1, 'the week counts the win';
+  begin perform public.admin_guests(); exception when others then ok := sqlerrm = 'admin only'; end;
+  assert ok, 'a guest is not an admin';
+  ok := false;
+  begin perform 1 from public.guest_invites; exception when insufficient_privilege then ok := true; end;
+  assert ok, 'the guest tables are closed to the app';
+  ok := false;
+  begin perform public.guest_take_invite('AAAA2222'); exception when insufficient_privilege then ok := true; end;
+  assert ok, 'only the server takes codes';
+  ok := false;
+  begin perform public.profile_accept_invite(); exception when others then ok := true; end;
+  assert ok or (select status from public.profiles where id = '99999999-9999-9999-9999-999999999999') = 'guest', 'accepting a member invite does not make a guest a member';
+end $$;
+select public.guest_seen('android_web', true);
+-- watching: a jump to the end is not finishing; playing most of it is
+do $$ declare vid uuid := (select (public.guest_me() -> 'videos' -> 0 ->> 'id')::uuid); begin
+  perform public.guest_progress_save(vid, 10, 7200);
+  assert not (public.guest_progress_save(vid, 7100, 7200) ->> 'finished')::boolean, 'a jump to the end is not watching';
+end $$;
+reset role;
+update public.guest_progress set watched_sec = 6000, position_sec = 6800, updated_at = now() - interval '1 minute' where user_id = '99999999-9999-9999-9999-999999999999';
+set role authenticated; set request.jwt.claim.sub = '99999999-9999-9999-9999-999999999999';
+do $$ declare vid uuid := (select (public.guest_me() -> 'videos' -> 0 ->> 'id')::uuid); ok boolean := false; begin
+  assert (public.guest_progress_save(vid, 6860, 7200) ->> 'finished')::boolean, 'played most of it and reached the end: finished';
+  perform public.guest_report_capture('screenshot');
+  assert (public.guest_me() ->> 'banned')::boolean and jsonb_array_length(public.guest_me() -> 'videos') = 0, 'a screenshot bans and hides the videos';
+  assert jsonb_array_length(public.guest_results()) = 0, 'and the results';
+  begin perform public.guest_progress_save(vid, 6900, 7200); exception when others then ok := sqlerrm = 'access ended'; end;
+  assert ok, 'a banned guest cannot play';
+end $$;
+-- the admin lifts the ban, adds days, and makes a new link for a new phone
+set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+select public.admin_guest_ban('99999999-9999-9999-9999-999999999999', false);
+select public.admin_guest_extend('99999999-9999-9999-9999-999999999999', 3);
+select public.admin_guest_invite(null, '99999999-9999-9999-9999-999999999999') ->> 'code' as guest_code2 \gset
+do $$ declare g jsonb := public.admin_guests() -> 'guests' -> 0; begin
+  assert g ->> 'banned_at' is null and (g ->> 'access_until')::timestamptz > now() + interval '5 days', 'unbanned with 3 more days';
+  assert jsonb_array_length(g -> 'progress') = 1 and g -> 'progress' -> 0 ->> 'finished_at' is not null, 'the admin sees what they watched';
+  assert (public.admin_guests() -> 'invites' -> 0 ->> 'name') = 'Ti Jak', 'a new link carries the guest''s name';
+end $$;
+reset role;
+select (public.guest_take_invite(:'guest_code2')).id as guest_invite2 \gset
+insert into auth.sessions (user_id) values ('99999999-9999-9999-9999-999999999999');
+select public.guest_finish_claim(:'guest_invite2', '99999999-9999-9999-9999-999999999999', 'android_app', true);
+do $$ begin
+  assert not exists (select 1 from auth.sessions where user_id = '99999999-9999-9999-9999-999999999999'), 'the old phone is signed out';
+  assert (select platform from public.guests where user_id = '99999999-9999-9999-9999-999999999999') = 'android_app', 'the new phone is recorded';
+  assert (select count(*) from public.guests) = 1, 'still one guest';
+end $$;
 rollback;
 select 'ALL ASSERTIONS PASSED' as result;

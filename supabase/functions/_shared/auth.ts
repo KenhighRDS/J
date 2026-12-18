@@ -3,7 +3,7 @@ import { env } from "./env.ts";
 import { fail } from "./http.ts";
 import { serviceClient } from "./supabase.ts";
 
-export interface Caller { id: string; email: string; role: "admin" | "subscriber"; status: string; name: string | null }
+export interface Caller { id: string; email: string; role: "admin" | "subscriber" | "guest"; status: string; name: string | null }
 
 /** The signed-in user behind the Authorization header, with their profile. */
 export async function requireUser(req: Request): Promise<Caller> {
