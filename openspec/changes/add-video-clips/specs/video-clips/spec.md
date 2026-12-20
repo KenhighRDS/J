@@ -1,0 +1,117 @@
+# Spec Delta
+
+## Purpose
+
+Lets the admin cut short, shaped, J-branded MP4 clips out of the guest videos, to download and post as reels or
+stories, without leaving the app.
+
+## ADDED Requirements
+
+### Requirement: Clips are admin-only
+Only users with the admin role SHALL be able to open the Clips page, read the clip list, start, download or delete a
+clip. Guests and members SHALL NOT see the page, its navigation entry, or any clip.
+
+#### Scenario: Member calls the clips service
+- **WHEN** a signed-in member or guest calls any clips action
+- **THEN** the request is refused with 403 and no clip data is returned
+
+#### Scenario: Admin opens the page
+- **WHEN** the admin opens Admin and selects the Clips tab
+- **THEN** the Clips page shows the guest video picker and the clip list
+
+### Requirement: Admin marks a clip range
+The admin SHALL pick a guest video, play it, and mark a start and an end. The range SHALL lie inside the video and
+last from 1 to 90 seconds. The page SHALL show the selected length and SHALL not allow Make clip while the range is
+invalid.
+
+#### Scenario: Range too long
+- **WHEN** the admin marks a start at 10:00 and an end at 11:45
+- **THEN** the page shows that the clip is 1:45, over the 1:30 limit, and Make clip is disabled
+
+#### Scenario: Server rejects an invalid range
+- **WHEN** a create request arrives with an end before the start, a length over 90 seconds, or an end past the
+  video's length
+- **THEN** the service refuses it with 400 and a plain reason, and no job starts
+
+### Requirement: Admin previews the selection
+The page SHALL play the marked range on a loop so the admin can check it before making the clip, and SHALL show how
+the chosen shape will frame it.
+
+#### Scenario: Loop preview
+- **WHEN** the admin presses Preview with a valid range
+- **THEN** playback starts at the start mark and jumps back to it on reaching the end mark until stopped
+
+### Requirement: Clip shapes
+Each clip SHALL be made in one shape: Vertical 9:16 Fit (1080×1920, default), Square 1:1 Fit (1080×1080) or Wide 16:9
+(1920×1080). In the Fit shapes the whole source frame SHALL be visible, centred, with a blurred, darkened copy of the
+same frame filling the empty area. Nothing of the source frame SHALL be cropped.
+
+#### Scenario: Default shape
+- **WHEN** the admin makes a clip without changing the shape
+- **THEN** the MP4 is 1080×1920 with the full 16:9 picture centred and a blurred fill above and below it
+
+#### Scenario: Wide shape
+- **WHEN** the admin chooses Wide 16:9
+- **THEN** the MP4 is 1920×1080 with the original frame and no blurred fill
+
+### Requirement: Clip branding
+Every clip SHALL carry a small J logo in the top-left corner for its whole length and SHALL carry no captions,
+subtitles, titles or other text.
+
+#### Scenario: Logo placement
+- **WHEN** a clip finishes in any shape
+- **THEN** the J logo is visible in the top-left corner, inset from both edges, and no other overlay is added
+
+### Requirement: Clip output format
+Each clip SHALL be an MP4 with H.264 video and AAC audio, playable on iPhone, Android and the Instagram/TikTok
+uploaders, with the source audio kept and its length matching the marked range to within half a second.
+
+#### Scenario: Audio and length
+- **WHEN** the admin makes a 30-second clip from a video with sound
+- **THEN** the downloaded MP4 lasts 30 ± 0.5 seconds and has the sound of that part of the video
+
+### Requirement: Clips are made in the background
+Making a clip SHALL not block the page. Each clip SHALL show one state: waiting, making, ready or failed. A failed
+clip SHALL show a plain reason and SHALL be removable. A clip still unfinished after 20 minutes SHALL be marked failed.
+At most 3 clips SHALL be unfinished at once.
+
+#### Scenario: Clip becomes ready
+- **WHEN** the admin presses Make clip and the job succeeds
+- **THEN** the clip appears as waiting, then making, then ready with a Download button, without reloading the page
+
+#### Scenario: Too many at once
+- **WHEN** 3 clips are waiting or making and the admin presses Make clip again
+- **THEN** the service refuses with a message to wait for one to finish
+
+#### Scenario: Job never reports back
+- **WHEN** a clip has been waiting or making for more than 20 minutes
+- **THEN** it is shown as failed with the reason that the job did not finish
+
+### Requirement: Clip download
+A ready clip SHALL download as an MP4 file named after the video title, the start time and the shape, through a link
+that only the admin receives and that stops working within an hour.
+
+#### Scenario: Download name
+- **WHEN** the admin downloads a vertical clip of "he1kyo" starting at 12:30
+- **THEN** the file is named like `he1kyo-12m30s-vertical.mp4`
+
+### Requirement: Clips expire after 7 days
+Each clip SHALL be deleted, file and record, 7 days after it was made. The list SHALL show when each clip will be
+removed. The admin SHALL be able to delete a clip sooner.
+
+#### Scenario: Automatic removal
+- **WHEN** a clip is more than 7 days old
+- **THEN** its file is deleted from storage and it no longer appears in the list
+
+#### Scenario: Manual delete
+- **WHEN** the admin deletes a ready clip
+- **THEN** its file and record are removed and its old download link no longer works
+
+### Requirement: Clip jobs hold no lasting credentials
+The cutting job SHALL receive only what one clip needs: a source link that expires within 2 hours, a one-time upload
+link for that clip's file, and a one-time token to report the result. It SHALL hold no database or Bunny key, and a
+token SHALL be refused once used or after its clip finished.
+
+#### Scenario: Reused job token
+- **WHEN** a job token that already reported a result is sent again
+- **THEN** the service refuses it and the clip is unchanged
