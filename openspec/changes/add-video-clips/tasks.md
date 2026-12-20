@@ -25,9 +25,9 @@
 ## 5. Checks and release
 
 - [x] 5.1 Typecheck, lint, unit and DB tests, build, deno check — all pass
-- [ ] 5.2 Owner: create a fine-grained GitHub token (this repository only, Actions read and write) and save it as the Supabase secret `GITHUB_DISPATCH_TOKEN` in the dashboard
+- [x] 5.2 Owner: create a fine-grained GitHub token (this repository only, Actions read and write) and save it as the Supabase secret `GITHUB_DISPATCH_TOKEN` in the dashboard
 - [x] 5.3 Deploy migrations and the `clips` function; publish the web app on the owner's word
-- [ ] 5.4 Live check: make one 15 s vertical clip from a real video, download it, confirm shape, logo, sound and length; delete it and confirm the link stops working
+- [x] 5.4 Live check: make one 15 s vertical clip from a real video, download it, confirm shape, logo, sound and length; delete it and confirm the link stops working
 
 ## Workflow follow-up
 

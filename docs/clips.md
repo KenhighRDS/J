@@ -13,7 +13,8 @@ Short MP4 cuts of the guest videos for reels and stories. Admin only.
 5. The clip shows up on the right: Waiting, Making, then Ready, usually in 2 to 4 minutes. Press **Download**.
 
 Each clip is 1 to 90 seconds, H.264 + AAC MP4, with the small J logo top-left and no text. Clips are deleted
-automatically after 7 days; delete them sooner if you like.
+automatically after 7 days; delete them sooner if you like. After a delete, a download link you already copied can keep working for about a minute (Supabase's
+cache), then stops.
 
 Keys: Space play/pause, I start, O end, P preview loop, ←/→ one second (Shift: a tenth).
 
