@@ -4,6 +4,7 @@ import { PageTitle } from "../../components/ui";
 const tabs = [
   { to: "/admin", label: "Users", end: true },
   { to: "/admin/guests", label: "Guests" },
+  { to: "/admin/clips", label: "Clips" },
   { to: "/admin/signals", label: "Signals" },
   { to: "/admin/send", label: "Send" },
   { to: "/admin/sources", label: "EA sources" },
@@ -18,9 +19,11 @@ const tabs = [
 ];
 
 export function AdminLayout() {
-  const wide = useLocation().pathname.startsWith("/admin/tjr");      // charts and tables: use the room a tablet or desktop has
+  const path = useLocation().pathname;
+  const wide = path.startsWith("/admin/tjr");      // charts and tables: use the room a tablet or desktop has
+  const studio = path.startsWith("/admin/clips");  // video editing: made for a computer screen
   return (
-    <div className={`mx-auto w-full max-w-md pb-6 ${wide ? "md:max-w-3xl" : ""}`}>
+    <div className={`mx-auto w-full max-w-md pb-6 ${wide ? "md:max-w-3xl" : ""} ${studio ? "md:max-w-3xl lg:max-w-6xl" : ""}`}>
       <PageTitle>Admin</PageTitle>
       <nav className="flex gap-1 overflow-x-auto px-4 pb-3 [scrollbar-width:none]" aria-label="Admin sections">
         {tabs.map((t) => (

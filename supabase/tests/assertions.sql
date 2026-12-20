@@ -827,5 +827,20 @@ do $$ begin
   assert (select platform from public.guests where user_id = '99999999-9999-9999-9999-999999999999') = 'android_app', 'the new phone is recorded';
   assert (select count(*) from public.guests) = 1, 'still one guest';
 end $$;
+-- clips: only the service role touches them; a clip lasts 1 to 90 seconds
+reset role;
+insert into public.guest_videos (id, title, hls_url) values ('c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 'Clip source', 'https://example.com/v/playlist.m3u8');
+insert into public.guest_clips (video_id, start_s, end_s) values ('c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 600, 690);
+do $$ begin
+  begin insert into public.guest_clips (video_id, start_s, end_s) values ('c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 600, 695); raise exception 'a 95 s clip was accepted'; exception when check_violation then null; end;
+  begin insert into public.guest_clips (video_id, start_s, end_s) values ('c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 600, 600.5); raise exception 'a half-second clip was accepted'; exception when check_violation then null; end;
+  begin insert into public.guest_clips (video_id, start_s, end_s, shape) values ('c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 0, 10, 'round'); raise exception 'an unknown shape was accepted'; exception when check_violation then null; end;
+  assert (select shape = 'vertical' and status = 'waiting' and expires_at > now() + interval '6 days' from public.guest_clips limit 1), 'a new clip is vertical, waiting, kept 7 days';
+end $$;
+set role authenticated; set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+do $$ begin
+  begin perform 1 from public.guest_clips; raise exception 'the app read clips directly'; exception when insufficient_privilege then null; end;
+end $$;
+reset role;
 rollback;
 select 'ALL ASSERTIONS PASSED' as result;

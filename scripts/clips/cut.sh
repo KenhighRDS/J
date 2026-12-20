@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Cuts one clip: cut.sh <source url or file> <start seconds> <length seconds> <vertical|square|wide> <out.mp4> [referer]
+# vertical 1080x1920 and square 1080x1080 "Fit": the whole frame centred over a blurred, darkened copy of itself;
+# wide 1920x1080: the frame as is. A small J logo sits top-left; no other text. Used by .github/workflows/clip.yml.
+set -euo pipefail
+src=$1 start=$2 len=$3 shape=$4 out=$5 referer=${6:-}
+logo="$(dirname "$0")/../../public/icons/clip-logo.png"
+case "$shape" in
+  vertical) W=1080 H=1920 L=72 M=48 ;;
+  square)   W=1080 H=1080 L=64 M=40 ;;
+  wide)     W=1920 H=1080 L=80 M=48 ;;
+  *) echo "unknown shape: $shape" >&2; exit 2 ;;
+esac
+if [ "$shape" = wide ]; then
+  base="[0:v]scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2,setsar=1[v]"
+else
+  base="[0:v]split[a][b];[a]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},gblur=sigma=40,eq=brightness=-0.12:saturation=0.9[bg];[b]scale=${W}:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[v]"
+fi
+graph="${base};[1:v]scale=${L}:-1[l];[v][l]overlay=${M}:${M},format=yuv420p[out]"
+hdr=()
+[ -n "$referer" ] && hdr=(-headers "Referer: ${referer}"$'\r\n')
+ffmpeg -hide_banner -loglevel error -nostdin -y \
+  "${hdr[@]}" -ss "$start" -t "$len" -i "$src" -loop 1 -i "$logo" \
+  -filter_complex "$graph" -map "[out]" -map "0:a?" -shortest \
+  -c:v libx264 -preset medium -crf 20 -maxrate 4M -bufsize 8M -profile:v high -r 30 -c:a aac -b:a 160k -ar 48000 -movflags +faststart "$out"

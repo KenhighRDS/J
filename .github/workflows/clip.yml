@@ -1,0 +1,76 @@
+# Cuts one short clip for Admin → Clips. Started only by the clips edge function (workflow_dispatch). It gets this clip's
+# short-lived links (Bunny source, Supabase upload) and a one-time token to report back; it holds no lasting key.
+name: clip
+run-name: clip ${{ inputs.clip_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      clip_id: { description: "clip id", required: true }
+      source: { description: "signed source link (expires in 2 h)", required: true }
+      upload: { description: "signed upload link (one use, 2 h)", required: true }
+      callback: { description: "clips function URL", required: true }
+      token: { description: "one-time report token", required: true }
+      start: { description: "start, seconds", required: true }
+      length: { description: "length, seconds (1-90)", required: true }
+      shape: { description: "vertical | square | wide", required: true, default: vertical }
+      referer: { description: "Referer header for the video host", required: false, default: "https://j-signals.netlify.app/" }
+      apikey: { description: "public anon key (already in the app)", required: false, default: "" }
+permissions:
+  contents: read
+concurrency:
+  group: clip-${{ inputs.clip_id }}
+  cancel-in-progress: false
+jobs:
+  clip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CLIP_ID: ${{ inputs.clip_id }}
+      SOURCE: ${{ inputs.source }}
+      UPLOAD: ${{ inputs.upload }}
+      CALLBACK: ${{ inputs.callback }}
+      TOKEN: ${{ inputs.token }}
+      START: ${{ inputs.start }}
+      LENGTH: ${{ inputs.length }}
+      SHAPE: ${{ inputs.shape }}
+      REFERER: ${{ inputs.referer }}
+      APIKEY: ${{ inputs.apikey }}
+    steps:
+      - name: Hide the links
+        run: |
+          echo "::add-mask::$SOURCE"
+          echo "::add-mask::$UPLOAD"
+          echo "::add-mask::$TOKEN"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { sparse-checkout: "scripts/clips\npublic/icons", sparse-checkout-cone-mode: true }
+      - name: Report making
+        run: |
+          [[ "$CLIP_ID" =~ ^[0-9a-f-]{36}$ && "$SHAPE" =~ ^(vertical|square|wide)$ && "$START" =~ ^[0-9.]+$ && "$LENGTH" =~ ^[0-9.]+$ ]] || { echo "bad inputs"; exit 1; }
+          jq -n --arg id "$CLIP_ID" --arg t "$TOKEN" '{action:"job",clip_id:$id,token:$t,state:"making"}' \
+            | curl -fsS -X POST -H "Content-Type: application/json" --data @- "$CALLBACK" >/dev/null
+      - name: Install ffmpeg
+        run: command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null; }
+      - name: Cut
+        run: |
+          set -o pipefail
+          scripts/clips/cut.sh "$SOURCE" "$START" "$LENGTH" "$SHAPE" clip.mp4 "$REFERER" 2>&1 | tee cut.log
+          test -s clip.mp4
+          ffprobe -v error -show_entries format=duration,size -of default=nw=1 clip.mp4
+      - name: Upload
+        run: |
+          code=$(curl -sS -o upload.log -w '%{http_code}' -X PUT -H "Content-Type: video/mp4" -H "x-upsert: true" ${APIKEY:+-H "apikey: $APIKEY"} --data-binary @clip.mp4 "$UPLOAD")
+          echo "upload answered $code"
+          [ "$code" -lt 300 ] || { cat upload.log; exit 1; }
+      - name: Report ready
+        run: |
+          jq -n --arg id "$CLIP_ID" --arg t "$TOKEN" --argjson size "$(stat -c %s clip.mp4)" '{action:"job",clip_id:$id,token:$t,state:"ready",size:$size}' \
+            | curl -fsS -X POST -H "Content-Type: application/json" --data @- "$CALLBACK" >/dev/null
+      - name: Report failed
+        if: failure()
+        run: |
+          why="The cut failed."
+          [ -s cut.log ] && why="The cut failed: $(tail -c 400 cut.log | tr '\n' ' ')"
+          [ -s upload.log ] && why="The upload failed: $(head -c 300 upload.log)"
+          why=$(printf '%s' "$why" | sed -E 's#https?://[^ ]+#<link>#g')
+          jq -n --arg id "$CLIP_ID" --arg t "$TOKEN" --arg e "$why" '{action:"job",clip_id:$id,token:$t,state:"failed",error:$e}' \
+            | curl -sS -X POST -H "Content-Type: application/json" --data @- "$CALLBACK" >/dev/null || true

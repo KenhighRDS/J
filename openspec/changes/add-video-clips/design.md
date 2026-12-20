@@ -61,14 +61,14 @@ accepts the request.
 ### 3. ffmpeg recipe
 
 Input-side seek on the HTTP MP4 (`-ss <start> -t <length> -i <source>`) so only the needed byte ranges download.
-Filter graphs (logo is `scripts/clips/logo.png`, a white J on transparent, ~6% of output width, inset 4%):
+Implemented in `scripts/clips/cut.sh`. Filter graphs (logo is `public/icons/clip-logo.png`, the chrome J on transparent with a soft shadow, 64–80 px wide, inset 40–48 px):
 
 - Vertical: `[0:v]split[a][b];[a]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,gblur=sigma=40,eq=brightness=-0.12[bg];[b]scale=1080:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2[v];[1:v]scale=64:-1[l];[v][l]overlay=44:44`
 - Square: same with 1080:1080, logo 64 px, inset 44.
 - Wide: `[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2[v];[1:v]scale=96:-1[l];[v][l]overlay=64:64`
 
-Output: `-c:v libx264 -preset medium -crf 20 -pix_fmt yuv420p -r 30 -c:a aac -b:a 160k -movflags +faststart`.
-A 90 s vertical clip is roughly 40–90 MB.
+Output: `-c:v libx264 -preset medium -crf 20 -maxrate 4M -bufsize 8M -profile:v high -pix_fmt yuv420p -r 30 -c:a aac -b:a 160k -movflags +faststart`.
+The bitrate cap keeps a 90 s clip under ~47 MB.
 
 ### 4. Data model
 
@@ -76,9 +76,9 @@ New table `public.guest_clips`: `id uuid pk`, `video_id uuid → guest_videos on
 `end_s numeric` (check `end_s - start_s between 1 and 90`), `shape text check in ('vertical','square','wide')`,
 `status text check in ('waiting','making','ready','failed')`, `error text`, `path text`, `size_bytes bigint`,
 `token_hash bytea`, `created_by uuid`, `created_at`, `started_at`, `finished_at`, `expires_at default now() + 7 days`.
-RLS on, admin-only select; all writes go through the `clips` function with the service role.
+RLS on with no policies and no grants to `anon`/`authenticated`: only the `clips` function (service role, admin-checked) reads or writes it, like the other guest tables.
 
-Private bucket `clips`, `video/mp4` only, 200 MB file limit, no read policy (downloads use signed URLs created by the
+Private bucket `clips`, `video/mp4` only, 50 MB file limit (the free plan's per-file cap), no read policy (downloads use signed URLs created by the
 function for the admin).
 
 ### 5. `clips` edge function actions
@@ -114,7 +114,7 @@ Two columns on wide screens (player and controls left, clip list right), stacked
 
 - **GitHub minutes** → about 1–3 min per clip; at the free private-repo allowance that is hundreds of clips a month.
   The 3-unfinished limit stops accidental floods.
-- **Storage quota** (1 GB on the free plan) → 7-day expiry and a 200 MB per-file cap; a dozen vertical clips at once
+- **Storage quota** (1 GB on the free plan) → 7-day expiry and a 50 MB per-file cap; a dozen vertical clips at once
   is well under.
 - **Bunny MP4 fallback disabled or missing** → fall back to 720p MP4; if neither exists, the job falls back to the HLS
   playlist (ffmpeg reads HLS too, slower seek). The create call reports which source was used.
