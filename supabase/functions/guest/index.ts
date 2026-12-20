@@ -2,6 +2,7 @@
 //   { action: "claim", code, platform, installed }  no sign-in: turns a one-time invite code into a signed-in guest on this phone
 //   { action: "video", video_id }                   guest: a short-lived signed link to the video (needs a phone that gets pushes)
 //   { action: "shots", signal_id }                  guest: before/after chart images of a closed result
+//   { action: "thumbs" }                            guest: a signed picture link for each video
 //   { action: "tick" }                              pg_cron every 5 minutes: welcome, results, morning/evening, weekly, stall, finished, expired pushes
 //   { action: "remove", user_id }                   admin: delete a guest completely
 //   { action: "sample", message_id }                admin: send one message to the admin's own phones, to proof-read it
@@ -12,7 +13,7 @@ import { requireUser, requireAdmin } from "../_shared/auth.ts";
 import { serviceClient } from "../_shared/supabase.ts";
 import { SITE_URL } from "../_shared/env.ts";
 import { sendPush, type Device } from "../_shared/fcm.ts";
-import { signedVideoUrl, cleanHlsUrl, type BunnyScheme } from "../_shared/guest/bunny.ts";
+import { signBunnyUrl, signedVideoUrl, cleanHlsUrl, videoFolder, type BunnyScheme } from "../_shared/guest/bunny.ts";
 import { plan, pickMessage, fill, type Guest, type PastPush, type Result, type Progress, type Message } from "../_shared/guest/plan.ts";
 
 type SB = ReturnType<typeof serviceClient>;
@@ -87,33 +88,59 @@ async function video(req: Request, b: Body): Promise<Response> {
   if (!v) fail(404, "Video not found");
   const key = Deno.env.get("BUNNY_TOKEN_KEY");
   if (!key) return json({ url: cleanHlsUrl(v.hls_url), title: v.title, signed: false, expires_in: VIDEO_TTL_SEC });
-  const now = Math.floor(Date.now() / 1000);
-  // Bunny pull zones accept one of two token kinds; use the one set in BUNNY_TOKEN_SCHEME, else find the one this zone takes
-  const set = Deno.env.get("BUNNY_TOKEN_SCHEME") as BunnyScheme | undefined;
-  const order: BunnyScheme[] = set === "sha256" || set === "hs256" ? [set] : [workingScheme ?? "hs256", workingScheme === "sha256" ? "hs256" : "sha256"];
-  let status = 0;
-  for (const scheme of order) {
-    const url = await signedVideoUrl(v.hls_url, key, now, VIDEO_TTL_SEC, scheme);
-    status = await playlistStatus(url);
-    if (status === 200 || order.length === 1) {
-      if (status === 200) workingScheme = scheme;
-      else console.warn("guest video: bunny answered", status, "for", scheme);
-      return json({ url, title: v.title, signed: true, expires_in: VIDEO_TTL_SEC });
-    }
-  }
-  console.error("guest video: bunny refused every token kind", status);
-  fail(502, "The video host refused the link. Ask Kenny to check the video settings.");
+  const scheme = await bunnyScheme(v.hls_url, key);
+  if (!scheme) fail(502, "The video host refused the link. Ask Kenny to check the video settings.");
+  const url = await signedVideoUrl(v.hls_url, key, Math.floor(Date.now() / 1000), VIDEO_TTL_SEC, scheme);
+  return json({ url, title: v.title, signed: true, expires_in: VIDEO_TTL_SEC });
 }
 
+// Bunny pull zones accept one of two token kinds: BUNNY_TOKEN_SCHEME pins one, else the first one the zone takes is remembered
 let workingScheme: BunnyScheme | null = null;
-/** Status Bunny gives a signed playlist (0 when unreachable); a playlist is a few hundred bytes. */
-async function playlistStatus(url: string): Promise<number> {
+async function bunnyScheme(hls: string, key: string): Promise<BunnyScheme | null> {
+  const set = Deno.env.get("BUNNY_TOKEN_SCHEME");
+  if (set === "sha256" || set === "hs256") return set;
+  if (workingScheme) return workingScheme;
+  const now = Math.floor(Date.now() / 1000);
+  for (const scheme of ["hs256", "sha256"] as const) {
+    const status = await bunnyStatus(await signedVideoUrl(hls, key, now, 300, scheme));
+    if (status === 200) return (workingScheme = scheme);
+    console.warn("guest video: bunny answered", status, "for", scheme);
+  }
+  return null;
+}
+
+/** Status Bunny gives a link (0 when unreachable). Sends the app's address as referrer, as the player does: Bunny libraries
+ *  that block direct file access refuse requests without one. */
+async function bunnyStatus(url: string): Promise<number> {
   try {
-    // a referrer, as the app's player sends one: Bunny libraries that block direct file access refuse requests without it
     const r = await fetch(url, { headers: { Referer: `${SITE_URL}/` }, signal: AbortSignal.timeout(6000) });
     await r.body?.cancel();
     return r.status;
   } catch { return 0; }
+}
+
+// The picture for each video: Bunny's thumbnail.jpg, else its moving preview.webp (a custom thumbnail gets another name)
+const THUMB_FILES = ["thumbnail.jpg", "preview.webp"];
+const thumbFile = new Map<string, string>();
+async function thumbs(req: Request): Promise<Response> {
+  const sb = serviceClient();
+  await activeGuest(req, sb);
+  const { data: vids } = await sb.from("guest_videos").select("id,hls_url").eq("active", true);
+  const key = Deno.env.get("BUNNY_TOKEN_KEY");
+  const now = Math.floor(Date.now() / 1000);
+  const out: Record<string, string> = {};
+  await Promise.all((vids ?? []).map(async (v) => {
+    const clean = cleanHlsUrl(v.hls_url), folder = videoFolder(clean), base = new URL(clean).origin + folder;
+    const scheme = key ? await bunnyScheme(v.hls_url, key) : null;
+    if (key && !scheme) return;
+    const link = (file: string) => key && scheme ? signBunnyUrl(base + file, key, now + VIDEO_TTL_SEC, { directory: true, pathAllowed: folder, scheme }) : Promise.resolve(base + file);
+    if (!thumbFile.has(clean)) {
+      for (const f of THUMB_FILES) if (await bunnyStatus(await link(f)) === 200) { thumbFile.set(clean, f); break; }
+    }
+    const f = thumbFile.get(clean);
+    if (f) out[v.id] = await link(f);
+  }));
+  return json({ thumbs: out, expires_in: VIDEO_TTL_SEC });
 }
 
 async function shots(req: Request, b: Body): Promise<Response> {
@@ -210,6 +237,7 @@ Deno.serve(handler(async (req) => {
     case "claim": return claim(req, b);
     case "video": return video(req, b);
     case "shots": return shots(req, b);
+    case "thumbs": return thumbs(req);
     case "tick":
       if (!(await isCronCall(req))) { await requireAdmin(req); }
       return tick();

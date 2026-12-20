@@ -56,6 +56,15 @@ export const guestWeeks = () => rpc<GuestWeekRow[]>("guest_weeks", { p_count: 6 
 export const saveProgress = (video: string, position: number, duration: number | null) => rpc<{ finished: boolean }>("guest_progress_save", { p_video: video, p_position: position, p_duration: duration });
 export const reportCapture = (kind: "screenshot" | "recording") => rpc<void>("guest_report_capture", { p_kind: kind });
 export const markOpened = (push: number) => rpc<void>("guest_opened", { p_push: push });
+/** A signed picture link per video id (videos without one are left out). Links last 6 hours; kept for the session. */
+let thumbCache: { at: number; thumbs: Record<string, string> } | null = null;
+export async function videoThumbs(): Promise<Record<string, string>> {
+  if (thumbCache && Date.now() - thumbCache.at < 3 * 3600e3) return thumbCache.thumbs;
+  const res = await callFunction<{ thumbs?: Record<string, string> }>("guest", { action: "thumbs" });
+  const thumbs = res?.thumbs && typeof res.thumbs === "object" ? res.thumbs : {};
+  thumbCache = { at: Date.now(), thumbs };
+  return thumbs;
+}
 export const videoLink = (id: string) => callFunction<{ url: string; title: string; signed: boolean; expires_in: number }>("guest", { action: "video", video_id: id });
 export const resultShots = (id: string) => callFunction<{ open: string | null; close: string | null }>("guest", { action: "shots", signal_id: id });
 

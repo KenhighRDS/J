@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Navigate, useNavigate, useParams } from "react-router-dom";
 import type Hls from "hls.js";
 import { Spinner } from "../../components/ui";
-import { clock, JSecure, reportCapture, saveProgress, videoLink, type GuestMe } from "../../lib/guest";
+import { clock, JSecure, reportCapture, saveProgress, videoLink, videoThumbs, type GuestMe } from "../../lib/guest";
 import { isAndroidNative, isIOSDevice, isNative } from "../../lib/platform";
 import { useWatchReady } from "./Videos";
 
@@ -30,15 +30,21 @@ export function Player({ me, reload }: { me: GuestMe; reload: () => Promise<void
   const [duration, setDuration] = useState(video?.duration ?? 0);
   const [showControls, setShowControls] = useState(true);
   const [mark, setMark] = useState({ x: 12, y: 18 });
+  const [poster, setPoster] = useState<string | undefined>();
+  useEffect(() => { void videoThumbs().then((t) => setPoster(t[id]?.includes("thumbnail") ? t[id] : undefined)).catch(() => undefined); }, [id]);
 
-  const save = useCallback((force = false) => {
+  // where the guest is, kept outside the video element so it can still be saved after the player has closed
+  const spot = useRef({ pos: 0, dur: null as number | null });
+  const save = useCallback((force = false): Promise<void> => {
     const v = el.current;
-    if (!v || !Number.isFinite(v.currentTime) || v.currentTime < 1) return;
+    if (v && Number.isFinite(v.currentTime) && v.currentTime > 0) spot.current = { pos: v.currentTime, dur: Number.isFinite(v.duration) ? v.duration : spot.current.dur };
+    const { pos, dur } = spot.current;
+    if (pos < 1) return Promise.resolve();
     const now = Date.now();
-    if (!force && now - lastSave.current.at < SAVE_EVERY_MS) return;
-    if (Math.abs(v.currentTime - lastSave.current.pos) < 1) return;
-    lastSave.current = { at: now, pos: v.currentTime };
-    void saveProgress(id, v.currentTime, Number.isFinite(v.duration) ? v.duration : null).catch(() => undefined);
+    if (!force && now - lastSave.current.at < SAVE_EVERY_MS) return Promise.resolve();
+    if (Math.abs(pos - lastSave.current.pos) < 1) return Promise.resolve();
+    lastSave.current = { at: now, pos };
+    return saveProgress(id, pos, dur).then(() => undefined, () => undefined);
   }, [id]);
 
   // load (and reload when the signed link runs out), resuming where the guest stopped
@@ -74,14 +80,15 @@ export function Player({ me, reload }: { me: GuestMe; reload: () => Promise<void
   useEffect(() => {
     if (!video || !gate.ready || me.expired) return;
     void load(video.position);
-    return () => { save(true); hls.current?.destroy(); hls.current = null; };
+    // on leaving (back button or gesture): save the spot, then refresh the list so it reopens from there
+    return () => { const saved = save(true); hls.current?.destroy(); hls.current = null; void saved.then(reload); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, gate.ready]);
 
   // save on leave / background
   useEffect(() => {
-    const away = () => save(true);
-    const onVis = () => { if (document.visibilityState === "hidden") { save(true); el.current?.pause(); } };
+    const away = () => void save(true);
+    const onVis = () => { if (document.visibilityState === "hidden") { void save(true); el.current?.pause(); } };
     window.addEventListener("pagehide", away);
     document.addEventListener("visibilitychange", onVis);
     return () => { window.removeEventListener("pagehide", away); document.removeEventListener("visibilitychange", onVis); };
@@ -132,14 +139,14 @@ export function Player({ me, reload }: { me: GuestMe; reload: () => Promise<void
   return (
     <div ref={wrap} className="fixed inset-0 z-40 flex flex-col bg-black text-text no-select" onContextMenu={(e) => e.preventDefault()}>
       <div className="relative flex-1 overflow-hidden" onClick={() => setShowControls((s) => !s)}>
-        <video ref={el} className="absolute inset-0 h-full w-full object-contain" playsInline preload="metadata"
+        <video ref={el} className="absolute inset-0 h-full w-full object-contain" playsInline preload="metadata" poster={poster}
           disablePictureInPicture controlsList="nodownload noplaybackrate noremoteplayback" disableRemotePlayback
           x-webkit-airplay="deny" onContextMenu={(e) => e.preventDefault()}
           onError={() => { if (!hls.current) { setStatus("error"); setMessage("The video couldn't load. Try again in a moment."); } }}
-          onPlay={() => setPlaying(true)} onPause={() => { setPlaying(false); save(true); setShowControls(true); }}
-          onTimeUpdate={(e) => { setTime(e.currentTarget.currentTime); if (!e.currentTarget.paused) save(); }}
+          onPlay={() => setPlaying(true)} onPause={() => { setPlaying(false); void save(true); setShowControls(true); }}
+          onTimeUpdate={(e) => { setTime(e.currentTarget.currentTime); if (!e.currentTarget.paused) void save(); }}
           onDurationChange={(e) => { if (Number.isFinite(e.currentTarget.duration)) setDuration(e.currentTarget.duration); }}
-          onEnded={() => { save(true); void reload(); }} />
+          onEnded={() => { void save(true).then(reload); }} />
 
         {/* faint, moving: a recording shows whose access it came from */}
         <span aria-hidden className="pointer-events-none absolute select-none whitespace-nowrap font-medium text-white/[0.13] text-[clamp(13px,2.4vw,20px)]"
@@ -160,7 +167,7 @@ export function Player({ me, reload }: { me: GuestMe; reload: () => Promise<void
 
         <div className={`absolute inset-0 flex flex-col justify-between bg-gradient-to-b from-black/70 via-transparent to-black/80 transition-opacity duration-300 ${showControls || !playing ? "opacity-100" : "pointer-events-none opacity-0"}`}>
           <div className="flex items-center gap-2 px-3 pt-[max(12px,env(safe-area-inset-top))]" onClick={(e) => e.stopPropagation()}>
-            <button type="button" aria-label="Back to videos" className="focus-ring grid h-11 w-11 place-items-center rounded-full" onClick={() => { save(true); nav("/"); }}>
+            <button type="button" aria-label="Back to videos" className="focus-ring grid h-11 w-11 place-items-center rounded-full" onClick={() => nav("/")}>
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M15 5l-7 7 7 7" /></svg>
             </button>
             <p className="min-w-0 flex-1 truncate text-[15px] font-medium">{video.title}</p>

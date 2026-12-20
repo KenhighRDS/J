@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Button, Notice } from "../../components/ui";
-import { clock, isInstalledApp, notificationsOn, timeLeft, type GuestMe, type GuestVideo } from "../../lib/guest";
+import { clock, isInstalledApp, notificationsOn, timeLeft, videoThumbs, type GuestMe, type GuestVideo } from "../../lib/guest";
 import { enablePush } from "../../lib/webPush";
 import { hasNativeAlerts, JAlert } from "../../lib/native";
 import { isIOSDevice } from "../../lib/platform";
@@ -35,6 +35,9 @@ export function useWatchReady(me: GuestMe, reload: () => Promise<void>) {
 
 export function Videos({ me, reload }: { me: GuestMe; reload: () => Promise<void> }) {
   const gate = useWatchReady(me, reload);
+  const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const ids = me.videos.map((v) => v.id).join(",");
+  useEffect(() => { if (ids) void videoThumbs().then(setThumbs).catch(() => undefined); }, [ids]);
   const left = new Date(me.access_until).getTime() - Date.now();
   const next = me.videos.find((v) => !v.finished) ?? me.videos[0];
   const first = me.name.length <= 16 ? me.name : me.name.split(" ")[0];
@@ -53,7 +56,7 @@ export function Videos({ me, reload }: { me: GuestMe; reload: () => Promise<void
       ) : !gate.ready ? (
         <Gate gate={gate} devices={me.devices} />
       ) : next ? (
-        <Hero video={next} />
+        <Hero video={next} thumb={thumbs[next.id]} />
       ) : (
         <p className="mt-10 text-[15px] text-muted">The first video is on its way. We'll send you a notification.</p>
       )}
@@ -62,7 +65,7 @@ export function Videos({ me, reload }: { me: GuestMe; reload: () => Promise<void
         <section className="mt-9">
           <h2 className="mb-2 text-[13px] text-muted">All videos</h2>
           <ol className="flex flex-col">
-            {me.videos.map((v, i) => <VideoRow key={v.id} n={i + 1} video={v} open={gate.ready && !me.expired} />)}
+            {me.videos.map((v, i) => <VideoRow key={v.id} n={i + 1} video={v} thumb={thumbs[v.id]} open={gate.ready && !me.expired} />)}
           </ol>
         </section>
       )}
@@ -102,12 +105,14 @@ function Check({ done, label, hint }: { done: boolean; label: string; hint?: str
 
 const pct = (v: GuestVideo) => (v.duration ? Math.min(100, (v.position / v.duration) * 100) : 0);
 
-function Hero({ video: v }: { video: GuestVideo }) {
+function Hero({ video: v, thumb }: { video: GuestVideo; thumb?: string }) {
   const started = v.position > 5;
   return (
     <Link to={`/v/${v.id}`} className="focus-ring group mt-6 block overflow-hidden rounded-[20px] border border-border bg-surface">
       <div className="relative aspect-video bg-[radial-gradient(120%_90%_at_30%_20%,#1b1c1f_0%,#08080a_60%,#000_100%)]">
-        <img src="/icons/icon-512.png" alt="" className="absolute right-[-6%] bottom-[-18%] w-[46%] opacity-[0.07]" draggable={false} />
+        {thumb ? <Thumb src={thumb} className="absolute inset-0 h-full w-full object-cover opacity-80" />
+          : <img src="/icons/icon-512.png" alt="" className="absolute right-[-6%] bottom-[-18%] w-[46%] opacity-[0.07]" draggable={false} />}
+        {thumb && <span className="absolute inset-0 bg-[radial-gradient(60%_60%_at_50%_50%,rgba(0,0,0,0.35),rgba(0,0,0,0.05))]" aria-hidden />}
         <span className="absolute inset-0 grid place-items-center">
           <span className="chrome-bg grid h-[68px] w-[68px] place-items-center rounded-full text-black shadow-[0_8px_40px_rgba(255,255,255,0.12)] transition-transform duration-300 group-active:scale-95">
             <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden><path d="M8 5.5v13l11-6.5z" /></svg>
@@ -126,10 +131,13 @@ function Hero({ video: v }: { video: GuestVideo }) {
   );
 }
 
-function VideoRow({ n, video: v, open }: { n: number; video: GuestVideo; open: boolean }) {
+function VideoRow({ n, video: v, thumb, open }: { n: number; video: GuestVideo; thumb?: string; open: boolean }) {
   const body = (
     <>
       <span className="w-6 shrink-0 font-mono text-[13px] text-muted tabular">{n}</span>
+      <span className="relative aspect-video w-[72px] shrink-0 overflow-hidden rounded-[8px] border border-border bg-surface-2" aria-hidden>
+        {thumb && <Thumb src={thumb} className="h-full w-full object-cover" />}
+      </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[15px]">{v.title}</span>
         <span className="mt-1.5 block h-[3px] rounded-full bg-white/10"><span className="chrome-bg block h-full rounded-full" style={{ width: `${v.finished ? 100 : pct(v)}%` }} /></span>
@@ -142,4 +150,11 @@ function VideoRow({ n, video: v, open }: { n: number; video: GuestVideo; open: b
       {open ? <Link to={`/v/${v.id}`} className="focus-ring flex items-center gap-3 py-3.5">{body}</Link> : <div className="flex items-center gap-3 py-3.5 opacity-60">{body}</div>}
     </li>
   );
+}
+
+/** A video picture that quietly disappears when its link fails (expired or refused). */
+function Thumb({ src, className }: { src: string; className: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return null;
+  return <img src={src} alt="" className={className} draggable={false} loading="lazy" decoding="async" onError={() => setFailed(true)} onContextMenu={(e) => e.preventDefault()} />;
 }
