@@ -96,6 +96,13 @@ export function Player({ me, reload }: { me: GuestMe; reload: () => Promise<void
     return () => { handle?.remove(); void JSecure.setSecure({ on: false }).catch(() => undefined); };
   }, [reload]);
 
+  // leaving full screen (button, back gesture) hands the screen back to portrait
+  useEffect(() => {
+    const onChange = () => { if (!document.fullscreenElement) (screen.orientation as ScreenOrientation & { unlock?: () => void }).unlock?.(); };
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+
   // the watermark drifts to a new place every few seconds
   useEffect(() => {
     const t = window.setInterval(() => setMark({ x: 6 + Math.random() * 62, y: 10 + Math.random() * 70 }), 9_000);
