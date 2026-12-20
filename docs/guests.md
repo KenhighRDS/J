@@ -38,8 +38,11 @@ Messages come from **Admin › Guests › Messages**, never the same one to a gu
    Bunny › Stream › your library › Security › turn on **Token authentication** (the CDN / pull zone **URL Token
    Authentication Key**, not the API key). Copy the key, then in Supabase › Edge Functions › Secrets add
    `BUNNY_TOKEN_KEY` with it. Admin › Guests › Videos shows whether links are signed. Until then the plain HLS link is
-   used. If Bunny rejects the links, add the secret `BUNNY_TOKEN_SCHEME` = `sha256` (older token format).
-2. **Videos**: Admin › Guests › Videos › Add a video, paste the HLS playlist URL (`https://vz-….b-cdn.net/<id>/playlist.m3u8`).
+   used. The function finds which token format the pull zone accepts by itself (it checks the playlist, sending the
+   app's address as referrer, so "block direct file access" can stay on); `BUNNY_TOKEN_SCHEME` = `hs256` or `sha256`
+   pins one. If no format is accepted the guest sees "The video host refused the link".
+2. **Videos**: Admin › Guests › Videos › Add a video, paste the HLS playlist URL (`https://vz-….b-cdn.net/<id>/playlist.m3u8`). A link copied with a Bunny token in it
+   (`/bcdn_token=…/`) is cleaned on save; the app always signs its own.
 3. **Messages**: read the Kreyòl bank in Admin › Guests › Messages, edit or switch off anything. One "finished" message
    promises "1 mwa gratis": keep it only if that offer is real.
 4. **APK**: the release keystore and GitHub secrets (`SETUP.md` §5) so the guest's APK updates in place.

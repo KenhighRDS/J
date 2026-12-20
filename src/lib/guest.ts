@@ -6,6 +6,7 @@ import { JAlert, hasNativeAlerts } from "./native";
 import { pushState } from "./webPush";
 // the same names the pushes use (XAUUSD → Gold)
 export { symbolName } from "../../supabase/functions/_shared/guest/plan.ts";
+export { cleanHlsUrl } from "../../supabase/functions/_shared/guest/bunny.ts";
 
 export type GuestPlatform = "ios" | "android_app" | "android_web" | "other";
 export interface GuestVideo { id: string; title: string; position: number; duration: number | null; finished: boolean }

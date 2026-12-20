@@ -128,7 +128,7 @@ export function plan(now: Date, g: Guest, history: PastPush[], results: Result[]
         out.push({ slot: key, kind: w.up ? "weekly_up" : "weekly_down", status: "send", route: `/week/${weekStart(now)}`, vars: { ...base, ...w.vars } });
       } else {
         const d = totals(results.filter((r) => today(r.closed_at)));
-        out.push({ slot: key, kind: d.up ? "day_up" : "day_down", status: "send", route: "/r", vars: { ...base, ...d.vars } });
+        out.push({ slot: key, kind: d.up ? "day_up" : "day_down", status: "send", route: `/week/${weekStart(now)}`, vars: { ...base, ...d.vars } });
       }
       continue;
     }

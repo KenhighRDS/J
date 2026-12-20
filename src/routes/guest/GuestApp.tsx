@@ -7,8 +7,8 @@ import { Logo, Spinner } from "../../components/ui";
 import { guestMe, guestSeen, markOpened, type GuestMe } from "../../lib/guest";
 import { logOut } from "../../lib/auth";
 import { Videos } from "./Videos";
-import { Results, ResultPage, WeekPage } from "./Results";
-import { LockedReports, LockedSignals } from "./Locked";
+import { ResultPage, WeekPage } from "./Results";
+import { LockedReports, LockedResults, LockedSignals } from "./Locked";
 
 const Player = lazy(() => import("./Player").then((m) => ({ default: m.Player })));
 
@@ -86,7 +86,7 @@ export function GuestApp() {
         <Route path="/v/:id" element={<Suspense fallback={<div className="grid h-dvh place-items-center bg-black"><Spinner /></div>}><Player me={me} reload={reload} /></Suspense>} />
         <Route element={<Frame />}>
           <Route index element={<Videos me={me} reload={reload} />} />
-          <Route path="/r" element={<Results />} />
+          <Route path="/r" element={<LockedResults />} />
           <Route path="/r/:id" element={<ResultPage />} />
           <Route path="/week/:start" element={<WeekPage />} />
           <Route path="/signals" element={<LockedSignals />} />

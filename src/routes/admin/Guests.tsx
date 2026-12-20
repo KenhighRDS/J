@@ -4,7 +4,7 @@ import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { Button, Card, Empty, Field, Notice, Toggle } from "../../components/ui";
 import { callFunction, supabase } from "../../lib/supabase";
 import { agoShort } from "../../lib/format";
-import { clock, showCode, timeLeft } from "../../lib/guest";
+import { cleanHlsUrl, clock, showCode, timeLeft } from "../../lib/guest";
 import { siteUrl } from "../../lib/platform";
 
 interface Invite { id: string; code: string; name: string; guest_id: string | null; created_at: string; expires_at: string }
@@ -174,7 +174,7 @@ function VideosTab({ busy, act, preview }: Ctx & { preview?: Video[] }) {
   const save = (e: FormEvent) => {
     e.preventDefault();
     if (!edit) return;
-    void act("save", () => rpc("admin_guest_video_save", { p_id: edit.id, p_title: edit.title, p_url: edit.url, p_active: true }), edit.id ? "Video saved" : "Video added", async () => { setEdit(null); await load(); });
+    void act("save", () => rpc("admin_guest_video_save", { p_id: edit.id, p_title: edit.title, p_url: tidyUrl(edit.url), p_active: true }), edit.id ? "Video saved" : "Video added", async () => { setEdit(null); await load(); });
   };
   if (!videos) return null;
   return (
@@ -273,4 +273,9 @@ function Editor({ edit, setEdit, save, busy }: { edit: { id: string | null; kind
       <div className="flex gap-2"><Button type="submit" busy={busy}>Save</Button><Button type="button" variant="quiet" onClick={() => setEdit(null)}>Cancel</Button></div>
     </form>
   );
+}
+
+/** A link copied from Bunny's dashboard may carry a short-lived token; the app signs its own. */
+function tidyUrl(url: string): string {
+  try { return cleanHlsUrl(url); } catch { return url.trim(); }
 }

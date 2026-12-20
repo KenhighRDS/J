@@ -35,6 +35,14 @@ export async function signBunnyUrl(url: string, key: string, expires: number, op
   return opts.directory ? `${base}/bcdn_token=${token}${tail}&expires=${exp}${u.pathname}` : `${base}${u.pathname}?token=${token}${tail}&expires=${exp}`;
 }
 
+/** The plain playlist URL: drops a token Bunny's dashboard may have put in a copied link (path or query form). */
+export function cleanHlsUrl(url: string): string {
+  const u = new URL(url.trim());
+  u.pathname = u.pathname.replace(/^\/bcdn_token=[^/]*/, "");
+  for (const k of ["token", "expires", "token_path", "token_countries", "token_countries_blocked"]) u.searchParams.delete(k);
+  return u.toString();
+}
+
 /** The folder a Bunny Stream video lives in: https://vz-x.b-cdn.net/<video id>/playlist.m3u8 → "/<video id>/". */
 export function videoFolder(hlsUrl: string): string {
   const parts = new URL(hlsUrl).pathname.split("/").filter(Boolean);
@@ -43,5 +51,6 @@ export function videoFolder(hlsUrl: string): string {
 
 /** A link to the video that works for `ttlSec` seconds (the playlist and every segment in its folder). */
 export function signedVideoUrl(hlsUrl: string, key: string, nowSec: number, ttlSec: number, scheme: BunnyScheme = "hs256"): Promise<string> {
-  return signBunnyUrl(hlsUrl, key, nowSec + ttlSec, { directory: true, pathAllowed: videoFolder(hlsUrl), scheme });
+  const clean = cleanHlsUrl(hlsUrl);
+  return signBunnyUrl(clean, key, nowSec + ttlSec, { directory: true, pathAllowed: videoFolder(clean), scheme });
 }

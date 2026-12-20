@@ -51,7 +51,7 @@ export function Player({ me, reload }: { me: GuestMe; reload: () => Promise<void
       hls.current?.destroy(); hls.current = null;
       const seek = () => { if (resumeAt > 5 && (!v.duration || resumeAt < v.duration - 10)) v.currentTime = resumeAt; };
       v.addEventListener("loadedmetadata", seek, { once: true });
-      if (v.canPlayType("application/vnd.apple.mpegurl")) {
+      if (nativeHls(v)) {
         v.src = url;
       } else {
         const { default: HlsJs } = await import("hls.js");
@@ -128,6 +128,7 @@ export function Player({ me, reload }: { me: GuestMe; reload: () => Promise<void
         <video ref={el} className="absolute inset-0 h-full w-full object-contain" playsInline preload="metadata"
           disablePictureInPicture controlsList="nodownload noplaybackrate noremoteplayback" disableRemotePlayback
           x-webkit-airplay="deny" onContextMenu={(e) => e.preventDefault()}
+          onError={() => { if (!hls.current) { setStatus("error"); setMessage("The video couldn't load. Try again in a moment."); } }}
           onPlay={() => setPlaying(true)} onPause={() => { setPlaying(false); save(true); setShowControls(true); }}
           onTimeUpdate={(e) => { setTime(e.currentTarget.currentTime); if (!e.currentTarget.paused) save(); }}
           onDurationChange={(e) => { if (Number.isFinite(e.currentTarget.duration)) setDuration(e.currentTarget.duration); }}
@@ -197,4 +198,13 @@ function SkipIcon({ back }: { back?: boolean }) {
       <text x="12" y="15.5" textAnchor="middle" fontSize="7" fontWeight="600" fill="currentColor" stroke="none" style={back ? undefined : { transform: "scaleX(-1)", transformOrigin: "12px 12px" }}>10</text>
     </svg>
   );
+}
+
+/** Native HLS only on Apple devices: Android Chrome claims it can play HLS but plays it badly and reports no errors. */
+function nativeHls(v: HTMLVideoElement): boolean {
+  if (!v.canPlayType("application/vnd.apple.mpegurl")) return false;
+  const ua = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const safari = /Safari/.test(ua) && !/Chrome|Chromium|CriOS|Android|Edg/.test(ua);
+  return ios || safari;
 }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { signBunnyUrl, signedVideoUrl, videoFolder } from "../supabase/functions/_shared/guest/bunny.ts";
+import { signBunnyUrl, signedVideoUrl, videoFolder, cleanHlsUrl } from "../supabase/functions/_shared/guest/bunny.ts";
 import { plan, slotMinute, nyParts, weekStart, fill, pickMessage, symbolName, RESULT_CAP_PER_DAY, type Guest, type PastPush, type Result, type Message } from "../supabase/functions/_shared/guest/plan.ts";
 
 // vectors from bunny.net's own signer tests (BunnyWay/BunnyCDN.TokenAuthentication, nodejs/token.test.js)
@@ -183,4 +183,12 @@ test("friday's weekly recap is never lost: not on a skipped evening, not after a
   assert.deepEqual(plan(at, g, justSent, rs, []).filter((p) => p.slot.startsWith("day:")), []);           // waits, nothing recorded
   const later = new Date(at.getTime() + 25 * 60_000);
   assert.deepEqual(plan(later, g, justSent, rs, []).filter((p) => p.slot.startsWith("day:")).map((p) => p.kind), ["weekly_up"]);
+});
+
+test("a link copied from bunny's dashboard with a token in it is cleaned before signing", async () => {
+  const copied = "https://vz-1.b-cdn.net/bcdn_token=abc&expires=1797868806&token_path=%2Fv1%2F/v1/playlist.m3u8";
+  assert.equal(cleanHlsUrl(copied), "https://vz-1.b-cdn.net/v1/playlist.m3u8");
+  assert.equal(cleanHlsUrl("https://vz-1.b-cdn.net/v1/playlist.m3u8?token=x&expires=1"), "https://vz-1.b-cdn.net/v1/playlist.m3u8");
+  const signed = await signedVideoUrl(copied, "k", 1000, 3600);
+  assert.match(signed, /^https:\/\/vz-1\.b-cdn\.net\/bcdn_token=HS256-[\w-]+&token_path=%2Fv1%2F&expires=4600\/v1\/playlist\.m3u8$/);
 });

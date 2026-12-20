@@ -10,8 +10,9 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { handler, json, readJson, fail, isCronCall } from "../_shared/http.ts";
 import { requireUser, requireAdmin } from "../_shared/auth.ts";
 import { serviceClient } from "../_shared/supabase.ts";
+import { SITE_URL } from "../_shared/env.ts";
 import { sendPush, type Device } from "../_shared/fcm.ts";
-import { signedVideoUrl, type BunnyScheme } from "../_shared/guest/bunny.ts";
+import { signedVideoUrl, cleanHlsUrl, type BunnyScheme } from "../_shared/guest/bunny.ts";
 import { plan, pickMessage, fill, type Guest, type PastPush, type Result, type Progress, type Message } from "../_shared/guest/plan.ts";
 
 type SB = ReturnType<typeof serviceClient>;
@@ -85,9 +86,34 @@ async function video(req: Request, b: Body): Promise<Response> {
   const { data: v } = await sb.from("guest_videos").select("id,title,hls_url").eq("id", b.video_id ?? "").eq("active", true).maybeSingle();
   if (!v) fail(404, "Video not found");
   const key = Deno.env.get("BUNNY_TOKEN_KEY");
-  const scheme = (Deno.env.get("BUNNY_TOKEN_SCHEME") === "sha256" ? "sha256" : "hs256") as BunnyScheme;
-  const url = key ? await signedVideoUrl(v.hls_url, key, Math.floor(Date.now() / 1000), VIDEO_TTL_SEC, scheme) : v.hls_url;
-  return json({ url, title: v.title, signed: !!key, expires_in: VIDEO_TTL_SEC });
+  if (!key) return json({ url: cleanHlsUrl(v.hls_url), title: v.title, signed: false, expires_in: VIDEO_TTL_SEC });
+  const now = Math.floor(Date.now() / 1000);
+  // Bunny pull zones accept one of two token kinds; use the one set in BUNNY_TOKEN_SCHEME, else find the one this zone takes
+  const set = Deno.env.get("BUNNY_TOKEN_SCHEME") as BunnyScheme | undefined;
+  const order: BunnyScheme[] = set === "sha256" || set === "hs256" ? [set] : [workingScheme ?? "hs256", workingScheme === "sha256" ? "hs256" : "sha256"];
+  let status = 0;
+  for (const scheme of order) {
+    const url = await signedVideoUrl(v.hls_url, key, now, VIDEO_TTL_SEC, scheme);
+    status = await playlistStatus(url);
+    if (status === 200 || order.length === 1) {
+      if (status === 200) workingScheme = scheme;
+      else console.warn("guest video: bunny answered", status, "for", scheme);
+      return json({ url, title: v.title, signed: true, expires_in: VIDEO_TTL_SEC });
+    }
+  }
+  console.error("guest video: bunny refused every token kind", status);
+  fail(502, "The video host refused the link. Ask Kenny to check the video settings.");
+}
+
+let workingScheme: BunnyScheme | null = null;
+/** Status Bunny gives a signed playlist (0 when unreachable); a playlist is a few hundred bytes. */
+async function playlistStatus(url: string): Promise<number> {
+  try {
+    // a referrer, as the app's player sends one: Bunny libraries that block direct file access refuse requests without it
+    const r = await fetch(url, { headers: { Referer: `${SITE_URL}/` }, signal: AbortSignal.timeout(6000) });
+    await r.body?.cancel();
+    return r.status;
+  } catch { return 0; }
 }
 
 async function shots(req: Request, b: Body): Promise<Response> {
