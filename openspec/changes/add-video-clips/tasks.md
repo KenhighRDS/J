@@ -29,6 +29,14 @@
 - [x] 5.3 Deploy migrations and the `clips` function; publish the web app on the owner's word
 - [x] 5.4 Live check: make one 15 s vertical clip from a real video, download it, confirm shape, logo, sound and length; delete it and confirm the link stops working
 
+## 6. Crop to part of the picture
+
+- [x] 6.1 Migration: nullable crop columns (all four or none, each 0–1, w/h ≥ 0.1, inside the frame) — verify with DB assertions
+- [x] 6.2 `clips` function: accept, validate and store the crop, pass it to the job, return it in `list` — verify unit tests for crop validation and a live create
+- [x] 6.3 `cut.sh` + workflow: optional `CROP` — verify locally that a cropped vertical clip shows only the box at 1080×1920, and a "fill" crop has no blur
+- [x] 6.4 Page: Whole picture / Part of the picture, crop box on the player (drag, resize), Fill the screen, preview uses the crop, retry keeps it — verify with Playwright at 360/768/1440
+- [ ] 6.5 Deploy, publish on the owner's word, live check one cropped clip
+
 ## Workflow follow-up
 
 - Archive with `/opsx:archive` after the live check.

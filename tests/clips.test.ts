@@ -48,3 +48,25 @@ test("time fields read and write m:ss.s", async () => {
   assert.equal(parseStamp("abc"), null);
   assert.equal(parseStamp(""), null);
 });
+
+test("a crop box stays inside the picture and is not a sliver", async () => {
+  const { cropProblem, cropArg, fillBox } = await import("../supabase/functions/_shared/clips/clips.ts");
+  assert.equal(cropProblem(null), null);
+  assert.equal(cropProblem({ x: 0.4, y: 0.3, w: 0.3, h: 0.7 }), null);
+  assert.match(cropProblem({ x: 0.8, y: 0, w: 0.3, h: 1 }) ?? "", /outside/);
+  assert.match(cropProblem({ x: -0.1, y: 0, w: 0.3, h: 1 }) ?? "", /outside/);
+  assert.match(cropProblem({ x: 0, y: 0, w: 0.05, h: 1 }) ?? "", /too small/);
+  assert.match(cropProblem({ x: 0, y: 0, w: NaN, h: 1 }) ?? "", /not valid/);
+  assert.equal(cropArg({ x: 0.4, y: 0.25, w: 1 / 3, h: 0.75 }), "0.4000:0.2500:0.3333:0.7500");
+  assert.equal(cropArg(null), "");
+});
+
+test("fill the screen snaps the box to the shape, centred inside it", async () => {
+  const { fillBox } = await import("../supabase/functions/_shared/clips/clips.ts");
+  // whole 1920x1080 frame to 9:16 → a full-height strip 607.5 px wide in the middle
+  const v = fillBox({ x: 0, y: 0, w: 1, h: 1 }, 9 / 16, 1920, 1080);
+  assert.ok(Math.abs(v.w * 1920 - 607.5) < 0.01 && v.h === 1 && Math.abs(v.x - (1 - v.w) / 2) < 1e-9);
+  // a tall box to 1:1 → full width, centred vertically
+  const s = fillBox({ x: 0.5, y: 0, w: 0.25, h: 1 }, 1, 1920, 1080);
+  assert.ok(Math.abs(s.w - 0.25) < 1e-9 && Math.abs(s.h * 1080 - 480) < 0.01 && Math.abs(s.y - (1 - s.h) / 2) < 1e-9);
+});

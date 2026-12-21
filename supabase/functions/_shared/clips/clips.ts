@@ -59,3 +59,30 @@ export function mp4Beside(hlsUrl: string, height: 1080 | 720 | 480 | 360): strin
   u.pathname = u.pathname.replace(/[^/]*$/, `play_${height}p.mp4`);
   return u.toString();
 }
+
+/** Part of the picture, in fractions of the frame (0–1). */
+export interface Crop { x: number; y: number; w: number; h: number }
+export const MIN_CROP = 0.1;
+
+/** Why a crop cannot be used, or null when it can (null crop = the whole frame). */
+export function cropProblem(c: Crop | null | undefined): string | null {
+  if (c == null) return null;
+  const v = [c.x, c.y, c.w, c.h];
+  if (!v.every((n) => typeof n === "number" && Number.isFinite(n))) return "The crop box is not valid.";
+  if (c.x < 0 || c.y < 0 || c.x + c.w > 1.001 || c.y + c.h > 1.001) return "The crop box goes outside the picture.";
+  if (c.w < MIN_CROP || c.h < MIN_CROP) return "The crop box is too small. Make it at least a tenth of the picture.";
+  return null;
+}
+
+/** The crop as the job takes it: "x:y:w:h" with 4 decimals; "" for the whole frame. */
+export function cropArg(c: Crop | null | undefined): string {
+  return c ? [c.x, c.y, c.w, c.h].map((n) => Math.min(1, Math.max(0, n)).toFixed(4)).join(":") : "";
+}
+
+/** The largest box of the shape's ratio (w/h in pixels) centred inside `c`, for a frame of `frameW`×`frameH` pixels. */
+export function fillBox(c: Crop, ratio: number, frameW: number, frameH: number): Crop {
+  const pw = c.w * frameW, ph = c.h * frameH;
+  const [w, h] = pw / ph > ratio ? [ph * ratio, ph] : [pw, pw / ratio];
+  const nw = w / frameW, nh = h / frameH;
+  return { x: c.x + (c.w - nw) / 2, y: c.y + (c.h - nh) / 2, w: nw, h: nh };
+}

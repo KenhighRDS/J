@@ -43,8 +43,8 @@ the chosen shape will frame it.
 
 ### Requirement: Clip shapes
 Each clip SHALL be made in one shape: Vertical 9:16 Fit (1080×1920, default), Square 1:1 Fit (1080×1080) or Wide 16:9
-(1920×1080). In the Fit shapes the whole source frame SHALL be visible, centred, with a blurred, darkened copy of the
-same frame filling the empty area. Nothing of the source frame SHALL be cropped.
+(1920×1080). In the Fit shapes the whole source frame (or the admin's crop) SHALL be visible, centred, with a blurred, darkened
+copy of it filling the empty area. Nothing SHALL be cut away unless the admin crops.
 
 #### Scenario: Default shape
 - **WHEN** the admin makes a clip without changing the shape
@@ -53,6 +53,26 @@ same frame filling the empty area. Nothing of the source frame SHALL be cropped.
 #### Scenario: Wide shape
 - **WHEN** the admin chooses Wide 16:9
 - **THEN** the MP4 is 1920×1080 with the original frame and no blurred fill
+
+### Requirement: Crop to part of the picture
+The admin SHALL be able to choose a rectangle of the picture instead of the whole frame. The clip then shows only that
+rectangle, fitted into the chosen shape with a blurred copy of the rectangle filling any gap. A "Fill the screen"
+action SHALL snap the rectangle to the shape's ratio so it fills the clip with no fill. The rectangle stays fixed for
+the whole clip and SHALL cover at least a tenth of the frame's width and height.
+
+#### Scenario: Crop a phone screen into a vertical clip
+- **WHEN** the admin draws a rectangle around a phone recording in the middle of a widescreen frame and makes a
+  vertical clip
+- **THEN** the MP4 is 1080×1920 showing only that rectangle, scaled to the full width, with a blur of the rectangle
+  above and below instead of the original frame's border
+
+#### Scenario: Fill the screen
+- **WHEN** the admin presses Fill the screen with the vertical shape chosen
+- **THEN** the rectangle takes the 9:16 ratio inside its current area and the clip has no blurred fill
+
+#### Scenario: Server rejects a bad rectangle
+- **WHEN** a create request carries a rectangle outside the frame or smaller than a tenth of it
+- **THEN** the service refuses it with 400 and a plain reason
 
 ### Requirement: Clip branding
 Every clip SHALL carry a small J logo in the top-left corner for its whole length and SHALL carry no captions,

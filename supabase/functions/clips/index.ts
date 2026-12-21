@@ -2,7 +2,7 @@
 // workflow clip.yml, which gets only this clip's short-lived links and a one-time token to report back.
 //   { action: "list" }                                     admin: clips, newest first, with a download link when ready
 //   { action: "source", video_id }                         admin: a signed link to play any guest video, and its length
-//   { action: "create", video_id, start, end, shape }      admin: store the clip and start the job
+//   { action: "create", video_id, start, end, shape, crop } admin: store the clip and start the job (crop: part of the picture)
 //   { action: "delete", clip_id }                          admin: remove the clip and its file
 //   { action: "job", clip_id, token, state, error, size }  the job: making | ready | failed
 //   { action: "purge" }                                    pg_cron hourly: remove clips past their 7 days
@@ -13,11 +13,11 @@ import { serviceClient } from "../_shared/supabase.ts";
 import { env, SITE_URL } from "../_shared/env.ts";
 import { signedVideoUrl, signBunnyUrl, cleanHlsUrl, videoFolder, type BunnyScheme } from "../_shared/guest/bunny.ts";
 import { bunnyScheme, bunnyStatus } from "../_shared/guest/bunnyCheck.ts";
-import { rangeProblem, clipFileName, playlistDuration, lowestVariant, mp4Beside, SHAPES, MAX_UNFINISHED, STALE_MIN, type Shape } from "../_shared/clips/clips.ts";
+import { rangeProblem, cropProblem, cropArg, clipFileName, playlistDuration, lowestVariant, mp4Beside, SHAPES, MAX_UNFINISHED, STALE_MIN, type Crop, type Shape } from "../_shared/clips/clips.ts";
 
 type SB = ReturnType<typeof serviceClient>;
-interface Body { action?: string; video_id?: string; clip_id?: string; start?: number; end?: number; shape?: string; token?: string; state?: string; error?: string; size?: number }
-interface Clip { id: string; video_id: string; start_s: number; end_s: number; shape: Shape; status: string; error: string | null; path: string | null; size_bytes: number | null; created_at: string; finished_at: string | null; expires_at: string; guest_videos: { title: string } | null }
+interface Body { action?: string; video_id?: string; clip_id?: string; start?: number; end?: number; shape?: string; crop?: Crop | null; token?: string; state?: string; error?: string; size?: number }
+interface Clip { id: string; video_id: string; start_s: number; end_s: number; shape: Shape; status: string; error: string | null; path: string | null; size_bytes: number | null; created_at: string; finished_at: string | null; expires_at: string; crop_x: number | null; crop_y: number | null; crop_w: number | null; crop_h: number | null; guest_videos: { title: string } | null }
 
 const BUCKET = "clips";
 const SOURCE_TTL_SEC = 2 * 3600;
@@ -71,7 +71,7 @@ async function list(req: Request): Promise<Response> {
   const sb = serviceClient();
   await sweepStale(sb);
   const { data, error } = await sb.from("guest_clips")
-    .select("id,video_id,start_s,end_s,shape,status,error,path,size_bytes,created_at,finished_at,expires_at,guest_videos(title)")
+    .select("id,video_id,start_s,end_s,shape,status,error,path,size_bytes,created_at,finished_at,expires_at,crop_x,crop_y,crop_w,crop_h,guest_videos(title)")
     .order("created_at", { ascending: false }).limit(60).returns<Clip[]>();
   if (error) throw new Error(error.message);
   const clips = await Promise.all((data ?? []).map(async (c) => {
@@ -83,7 +83,8 @@ async function list(req: Request): Promise<Response> {
       download = s?.signedUrl ?? null;
     }
     return { id: c.id, video_id: c.video_id, title, start: Number(c.start_s), end: Number(c.end_s), shape: c.shape, status: c.status, error: c.error,
-      size: c.size_bytes, created_at: c.created_at, finished_at: c.finished_at, expires_at: c.expires_at, file_name: name, download };
+      size: c.size_bytes, created_at: c.created_at, finished_at: c.finished_at, expires_at: c.expires_at, file_name: name, download,
+      crop: c.crop_w != null ? { x: Number(c.crop_x), y: Number(c.crop_y), w: Number(c.crop_w), h: Number(c.crop_h) } : null };
   }));
   return json({ clips, can_make: !!Deno.env.get("GITHUB_DISPATCH_TOKEN") });
 }
@@ -115,6 +116,9 @@ async function create(req: Request, b: Body): Promise<Response> {
   const start = Math.round(Number(b.start) * 100) / 100, end = Math.round(Number(b.end) * 100) / 100;
   const early = rangeProblem(start, end);
   if (early) fail(400, early);
+  const crop = b.crop ?? null;
+  const badCrop = cropProblem(crop);
+  if (badCrop) fail(400, badCrop);
 
   const sb = serviceClient();
   const { data: v } = await sb.from("guest_videos").select("id,title,hls_url").eq("id", b.video_id ?? "").maybeSingle();
@@ -130,7 +134,8 @@ async function create(req: Request, b: Body): Promise<Response> {
 
   const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (x) => x.toString(16).padStart(2, "0")).join("");
   const { data: clip, error } = await sb.from("guest_clips")
-    .insert({ video_id: v.id, start_s: start, end_s: end, shape, created_by: me.id, token_hash: await sha256(token) }).select("id").single();
+    .insert({ video_id: v.id, start_s: start, end_s: end, shape, created_by: me.id, token_hash: await sha256(token),
+      ...(crop ? { crop_x: crop.x, crop_y: crop.y, crop_w: crop.w, crop_h: crop.h } : {}) }).select("id").single();
   if (error || !clip) throw new Error(error?.message ?? "could not save the clip");
   const path = `${clip.id}.mp4`;
   const failed = async (why: string) => {
@@ -148,7 +153,7 @@ async function create(req: Request, b: Body): Promise<Response> {
     body: JSON.stringify({ ref: Deno.env.get("GITHUB_REF") ?? "main", inputs: {
       clip_id: clip.id, source: src.url, upload: up.signedUrl, callback: `${env("SUPABASE_URL")}/functions/v1/clips`, token,
       start: String(start), length: String(Math.round((end - start) * 100) / 100), shape, referer: `${SITE_URL}/`,
-      apikey: Deno.env.get("SUPABASE_ANON_KEY") ?? "",
+      apikey: Deno.env.get("SUPABASE_ANON_KEY") ?? "", crop: cropArg(crop),
     } }),
   });
   if (res.status !== 204) {

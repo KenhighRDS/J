@@ -26,7 +26,7 @@
 **Non-Goals:**
 - Captions, subtitles, titles, music, transitions, stitching several ranges, or any editing beyond one cut.
 - Posting directly to Instagram/TikTok (download only).
-- Crop-to-fill 9:16 or a movable crop window (Fit only for now; can be added later as another shape).
+- A crop that moves during the clip (the crop box is fixed for the whole clip).
 - Clips for members or guests, or clips from anything other than the guest videos.
 - Suggested moments from a transcript (possible later change).
 
@@ -69,6 +69,16 @@ Implemented in `scripts/clips/cut.sh`. Filter graphs (logo is `public/icons/clip
 
 Output: `-c:v libx264 -preset medium -crf 20 -maxrate 4M -bufsize 8M -profile:v high -pix_fmt yuv420p -r 30 -c:a aac -b:a 160k -movflags +faststart`.
 The bitrate cap keeps a 90 s clip under ~47 MB.
+
+### 3b. Crop
+
+The crop is a rectangle in fractions of the frame (`x, y, w, h`, each 0–1, `w, h ≥ 0.1`), stored on the clip and
+passed to the job as `crop=x:y:w:h`. `cut.sh` (env `CROP`) puts
+`crop=trunc(iw*w/2)*2:trunc(ih*h/2)*2:trunc(iw*x):trunc(ih*y)` in front of the filter graph, and with a crop the
+wide shape uses the same Fit-with-blur graph as the others. The page draws the box over the player (drag to move,
+corner handles to resize, the area outside dimmed); "Fill the screen" snaps it to the shape's ratio, centred inside the
+current box. Automatic detection of the content was tried on real frames and left out: the lesson videos place text
+and screenshots in different spots per scene, so a detected box would include the text.
 
 ### 4. Data model
 

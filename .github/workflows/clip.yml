@@ -15,6 +15,7 @@ on:
       shape: { description: "vertical | square | wide", required: true, default: vertical }
       referer: { description: "Referer header for the video host", required: false, default: "https://j-signals.netlify.app/" }
       apikey: { description: "public anon key (already in the app)", required: false, default: "" }
+      crop: { description: "part of the picture, x:y:w:h fractions (empty = whole frame)", required: false, default: "" }
 permissions:
   contents: read
 concurrency:
@@ -35,6 +36,7 @@ jobs:
       SHAPE: ${{ inputs.shape }}
       REFERER: ${{ inputs.referer }}
       APIKEY: ${{ inputs.apikey }}
+      CROP: ${{ inputs.crop }}
     steps:
       - name: Hide the links
         run: |
@@ -46,6 +48,7 @@ jobs:
       - name: Report making
         run: |
           [[ "$CLIP_ID" =~ ^[0-9a-f-]{36}$ && "$SHAPE" =~ ^(vertical|square|wide)$ && "$START" =~ ^[0-9.]+$ && "$LENGTH" =~ ^[0-9.]+$ ]] || { echo "bad inputs"; exit 1; }
+          [[ -z "$CROP" || "$CROP" =~ ^[0-9.]+:[0-9.]+:[0-9.]+:[0-9.]+$ ]] || { echo "bad crop"; exit 1; }
           jq -n --arg id "$CLIP_ID" --arg t "$TOKEN" '{action:"job",clip_id:$id,token:$t,state:"making"}' \
             | curl -fsS -X POST -H "Content-Type: application/json" --data @- "$CALLBACK" >/dev/null
       - name: Install ffmpeg

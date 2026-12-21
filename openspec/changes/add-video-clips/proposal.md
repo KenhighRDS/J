@@ -12,6 +12,7 @@ so J can make the cut itself, in the right shape and with the J logo, from a pag
   - Pick one of the guest videos, play it, and mark a start and an end (buttons and keyboard keys, with fine nudges).
   - Choose a shape: **Vertical 9:16 "Fit"** (default: the whole frame centred, a blurred copy filling the top and
     bottom), **Square 1:1** (same Fit treatment), or **Wide 16:9** (original frame).
+  - Optionally crop to part of the picture (a box drawn on the player), with "Fill the screen" to fill the shape.
   - Preview the selection on loop, then press **Make clip**.
   - A list of made clips with their state (waiting, making, ready, failed), a **Download** button, delete, and the
     date each one is removed.

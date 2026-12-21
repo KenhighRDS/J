@@ -836,6 +836,10 @@ do $$ begin
   begin insert into public.guest_clips (video_id, start_s, end_s) values ('c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 600, 600.5); raise exception 'a half-second clip was accepted'; exception when check_violation then null; end;
   begin insert into public.guest_clips (video_id, start_s, end_s, shape) values ('c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 0, 10, 'round'); raise exception 'an unknown shape was accepted'; exception when check_violation then null; end;
   assert (select shape = 'vertical' and status = 'waiting' and expires_at > now() + interval '6 days' from public.guest_clips limit 1), 'a new clip is vertical, waiting, kept 7 days';
+  insert into public.guest_clips (video_id, start_s, end_s, crop_x, crop_y, crop_w, crop_h) values ('c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 0, 10, 0.4, 0.3, 0.3, 0.7);
+  begin insert into public.guest_clips (video_id, start_s, end_s, crop_x, crop_y, crop_w, crop_h) values ('c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 0, 10, 0.8, 0, 0.3, 1); raise exception 'a crop past the right edge was accepted'; exception when check_violation then null; end;
+  begin insert into public.guest_clips (video_id, start_s, end_s, crop_x, crop_y, crop_w, crop_h) values ('c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 0, 10, 0, 0, 0.05, 1); raise exception 'a sliver crop was accepted'; exception when check_violation then null; end;
+  begin insert into public.guest_clips (video_id, start_s, end_s, crop_x) values ('c1c1c1c1-c1c1-c1c1-c1c1-c1c1c1c1c1c1', 0, 10, 0.2); raise exception 'half a crop was accepted'; exception when check_violation then null; end;
 end $$;
 set role authenticated; set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
 do $$ begin
