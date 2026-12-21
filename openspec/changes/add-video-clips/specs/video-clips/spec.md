@@ -90,7 +90,7 @@ subtitles, titles or other text.
 ### Requirement: Clip output format
 Each clip SHALL be an MP4 with H.264 video and AAC audio, playable on iPhone, Android and the Instagram/TikTok
 uploaders, with the source audio kept and its length matching the clip's range to within half a second. The cut SHALL
-read the best file Bunny has (the uploaded original when kept, else the 1080p MP4) and encode for quality (x264 slow,
+read Bunny's best rendition (the 1080p MP4) and encode for quality (x264 slow,
 CRF 17, sharp scaling) while keeping a 90-second clip under the 50 MB file limit.
 
 #### Scenario: Size limit

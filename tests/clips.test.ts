@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { rangeProblem, clipFileName, playlistDuration, lowestVariant, mp4Beside, originalBeside, clock } from "../supabase/functions/_shared/clips/clips.ts";
+import { rangeProblem, clipFileName, playlistDuration, lowestVariant, mp4Beside, clock } from "../supabase/functions/_shared/clips/clips.ts";
 
 test("a clip lasts 1 to 90 seconds and stays inside the video", () => {
   assert.equal(rangeProblem(600, 690), null);
@@ -33,7 +33,6 @@ test("the video's length comes from its smallest rendition", () => {
 
 test("the MP4 sits next to the playlist", () => {
   assert.equal(mp4Beside("https://vz.b-cdn.net/abc/playlist.m3u8", 1080), "https://vz.b-cdn.net/abc/play_1080p.mp4");
-  assert.equal(originalBeside("https://vz.b-cdn.net/abc/playlist.m3u8"), "https://vz.b-cdn.net/abc/original");
 });
 
 test("time fields read and write m:ss.s", async () => {

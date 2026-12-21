@@ -41,8 +41,8 @@
 
 - [x] 7.1 Page: only a start (Start here, I, nudges); the clip is 90 s or to the video's end; live framing preview while playing — verify with Playwright at 360/768/1440
 - [x] 7.2 `cut.sh`: x264 slow CRF 17, lanczos scaling, 4.2 Mb/s cap — verify a 90 s worst-case clip stays under 50 MB
-- [x] 7.3 `clips` function: cut from Bunny's original file when the library keeps it — verify unit test, then a live create
-- [ ] 7.4 Deploy the function (done, v5), publish on the owner's word
+- [x] 7.3 Tried cutting from Bunny's original upload: a live 90 s cut at 25:00 ran past the 15-minute job limit (no seeking in that file), so the cut stays on the 1080p MP4
+- [ ] 7.4 Deploy the function (v6) and live check a 90 s clip (done: 1080×1920, 90.0 s, 6.7 MB, ready in about 2 min); publish on the owner's word
 
 ## Workflow follow-up
 

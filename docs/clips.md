@@ -15,8 +15,9 @@ Short MP4 cuts of the guest videos for reels and stories. Admin only.
 5. The clip shows up on the right: Waiting, Making, then Ready, usually in 2 to 4 minutes. Press **Download**.
 
 Each clip is 90 seconds (less only at the end of a video), H.264 + AAC MP4, with the small J logo top-left and no
-text. Quality: the cut reads Bunny's original upload when the library keeps original files (Bunny › Stream › your
-library › Encoding › Keep original files), else the 1080p MP4, and encodes with x264 slow at CRF 17. The download is
+text. Quality: the cut reads Bunny's best rendition (the 1080p MP4) and encodes with x264 slow at CRF 17. (Bunny's
+"original" upload is not used: it cannot be read from the middle over the network, so a cut deep into a long lesson
+ran past the job's 15-minute limit.) The download is
 that file as made; nothing re-compresses it. A 90-second clip stays under the 50 MB file limit of the free Supabase
 plan. A cropped clip is enlarged from part of the picture, so it is only as sharp as that part.
 

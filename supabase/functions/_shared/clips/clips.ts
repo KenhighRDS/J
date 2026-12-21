@@ -60,13 +60,6 @@ export function mp4Beside(hlsUrl: string, height: 1080 | 720 | 480 | 360): strin
   return u.toString();
 }
 
-/** The file as it was uploaded, next to the playlist: .../<id>/original (there when the library keeps original files). */
-export function originalBeside(hlsUrl: string): string {
-  const u = new URL(hlsUrl);
-  u.pathname = u.pathname.replace(/[^/]*$/, "original");
-  return u.toString();
-}
-
 /** Part of the picture, in fractions of the frame (0–1). */
 export interface Crop { x: number; y: number; w: number; h: number }
 export const MIN_CROP = 0.1;
