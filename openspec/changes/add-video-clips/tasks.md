@@ -35,7 +35,7 @@
 - [x] 6.2 `clips` function: accept, validate and store the crop, pass it to the job, return it in `list` — verify unit tests for crop validation and a live create
 - [x] 6.3 `cut.sh` + workflow: optional `CROP` — verify locally that a cropped vertical clip shows only the box at 1080×1920, and a "fill" crop has no blur
 - [x] 6.4 Page: Whole picture / Part of the picture, crop box on the player (drag, resize), Fill the screen, preview uses the crop, retry keeps it — verify with Playwright at 360/768/1440
-- [ ] 6.5 Deploy, publish on the owner's word, live check one cropped clip
+- [x] 6.5 Deploy, publish on the owner's word, live check one cropped clip
 
 ## Workflow follow-up
 
