@@ -37,6 +37,13 @@
 - [x] 6.4 Page: Whole picture / Part of the picture, crop box on the player (drag, resize), Fill the screen, preview uses the crop, retry keeps it — verify with Playwright at 360/768/1440
 - [x] 6.5 Deploy, publish on the owner's word, live check one cropped clip
 
+## 7. Start only, 90-second clips, quality
+
+- [x] 7.1 Page: only a start (Start here, I, nudges); the clip is 90 s or to the video's end; live framing preview while playing — verify with Playwright at 360/768/1440
+- [x] 7.2 `cut.sh`: x264 slow CRF 17, lanczos scaling, 4.2 Mb/s cap — verify a 90 s worst-case clip stays under 50 MB
+- [x] 7.3 `clips` function: cut from Bunny's original file when the library keeps it — verify unit test, then a live create
+- [ ] 7.4 Deploy the function (done, v5), publish on the owner's word
+
 ## Workflow follow-up
 
 - Archive with `/opsx:archive` after the live check.

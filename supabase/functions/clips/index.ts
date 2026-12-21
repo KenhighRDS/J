@@ -13,7 +13,7 @@ import { serviceClient } from "../_shared/supabase.ts";
 import { env, SITE_URL } from "../_shared/env.ts";
 import { signedVideoUrl, signBunnyUrl, cleanHlsUrl, videoFolder, type BunnyScheme } from "../_shared/guest/bunny.ts";
 import { bunnyScheme, bunnyStatus } from "../_shared/guest/bunnyCheck.ts";
-import { rangeProblem, cropProblem, cropArg, clipFileName, playlistDuration, lowestVariant, mp4Beside, SHAPES, MAX_UNFINISHED, STALE_MIN, type Crop, type Shape } from "../_shared/clips/clips.ts";
+import { rangeProblem, cropProblem, cropArg, clipFileName, playlistDuration, lowestVariant, mp4Beside, originalBeside, SHAPES, MAX_UNFINISHED, STALE_MIN, type Crop, type Shape } from "../_shared/clips/clips.ts";
 
 type SB = ReturnType<typeof serviceClient>;
 interface Body { action?: string; video_id?: string; clip_id?: string; start?: number; end?: number; shape?: string; crop?: Crop | null; token?: string; state?: string; error?: string; size?: number }
@@ -98,8 +98,11 @@ async function source(req: Request, b: Body): Promise<Response> {
   return json({ url, title: v.title, duration: await videoLength(url), expires_in: PLAY_TTL_SEC });
 }
 
-/** The best file ffmpeg can read: the 1080p MP4, else 720p, else the HLS playlist itself. */
+/** The best file ffmpeg can read: the uploaded original (full quality), else the 1080p MP4, else 720p, else the HLS
+ *  playlist itself. */
 async function cutSource(bn: { clean: string; key: string | null; scheme: BunnyScheme | null }): Promise<{ url: string; kind: string }> {
+  const original = await signFile(originalBeside(bn.clean), bn, SOURCE_TTL_SEC);
+  if ([200, 206].includes(await bunnyStatus(original))) return { url: original, kind: "original" };
   for (const h of [1080, 720] as const) {
     const url = await signFile(mp4Beside(bn.clean, h), bn, SOURCE_TTL_SEC);
     if ([200, 206].includes(await bunnyStatus(url))) return { url, kind: `mp4 ${h}p` };

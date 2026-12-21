@@ -23,7 +23,7 @@ export function Alerts({ onDone }: { onDone?: () => void }) {
     return () => document.removeEventListener("visibilitychange", onVisible);
   }, [refresh]);
 
-  if (!hasNativeAlerts) return <div className="mx-auto w-full max-w-md"><PageTitle>Alerts</PageTitle><p className="px-5 text-muted">Call-style alerts are part of the Android app.</p></div>;
+  if (!hasNativeAlerts) return <div className="mx-auto w-full max-w-md lg:max-w-3xl"><PageTitle>Alerts</PageTitle><p className="px-5 text-muted">Call-style alerts are part of the Android app.</p></div>;
   const fix = async (which: Which) => {
     if (which === "notifications") { const r = await JAlert.requestNotifications(); if (!r.granted) await JAlert.openPermission({ which }); }
     else await JAlert.openPermission({ which });
@@ -31,7 +31,7 @@ export function Alerts({ onDone }: { onDone?: () => void }) {
   };
   const allGood = status ? rows.filter((r) => !r.optional).every((r) => status[r.key]) : false;
   return (
-    <div className="mx-auto w-full max-w-md pb-6">
+    <div className="mx-auto w-full max-w-md lg:max-w-3xl pb-6">
       <PageTitle>Alerts</PageTitle>
       <div className="px-4 space-y-4">
         <p className="text-[14px] text-muted">A signal should ring like a call, even on the lock screen. Android needs these once.</p>

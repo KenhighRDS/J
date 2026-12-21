@@ -50,7 +50,7 @@ export function Portfolio({ profile, preview }: { profile: Profile; preview?: Po
   }, [data]);
 
   const wonCalls = new Set((data?.wann ?? []).filter((r) => r.call?.outcome === "won").map((r) => r.call!.id));
-  if (!data) return <div className="mx-auto w-full max-w-md"><PageTitle>Portfolio</PageTitle><div className="flex justify-center py-16"><Spinner /></div></div>;
+  if (!data) return <div className="mx-auto w-full max-w-md lg:max-w-3xl"><PageTitle>Portfolio</PageTitle><div className="flex justify-center py-16"><Spinner /></div></div>;
   const t = totals(lines);
   const shown = lines.filter((l) => l.open === (tab === "open"));
   const counts = { open: lines.filter((l) => l.open).length, closed: lines.filter((l) => !l.open).length };
@@ -58,7 +58,7 @@ export function Portfolio({ profile, preview }: { profile: Profile; preview?: Po
   const unit: Record<LineKind, [string, string]> = { stock: ["position", "positions"], crypto: ["position", "positions"], ea: ["trade", "trades"], wann: ["call", "calls"] };
 
   return (
-    <div className="mx-auto w-full max-w-md pb-6">
+    <div className="mx-auto w-full max-w-md lg:max-w-3xl pb-6">
       <header className="flex h-12 items-center px-4"><Link to="/settings" className="focus-ring -ml-2 flex h-11 items-center gap-1 px-2 text-[15px] text-muted"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M15 5l-7 7 7 7" /></svg>Settings</Link></header>
       <PageTitle>Portfolio</PageTitle>
       {lines.length === 0 ? (

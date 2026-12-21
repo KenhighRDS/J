@@ -66,9 +66,9 @@ export function Sheet({ open, onClose, title, children }: { open: boolean; onClo
   }, [open, onClose]);
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center" role="dialog" aria-modal="true" aria-label={title}>
+    <div className="fixed inset-0 z-50 flex items-end justify-center lg:items-center lg:p-6" role="dialog" aria-modal="true" aria-label={title}>
       <button type="button" aria-label="Close" className="absolute inset-0 bg-black/70" onClick={onClose} />
-      <div className="relative w-full max-w-md rounded-t-[22px] bg-surface border-t border-border p-5 pb-[max(20px,env(safe-area-inset-bottom))] fade-up">
+      <div className="relative w-full max-w-md rounded-t-[22px] bg-surface border-t border-border p-5 pb-[max(20px,env(safe-area-inset-bottom))] fade-up lg:rounded-[22px] lg:border lg:p-6">
         {title && <h2 className="text-[17px] font-semibold mb-3">{title}</h2>}
         {children}
       </div>
@@ -102,8 +102,8 @@ export function Notice({ children, tone = "muted" }: { children: ReactNode; tone
 
 export function PageTitle({ children, right }: { children: ReactNode; right?: ReactNode }) {
   return (
-    <div className="flex items-end justify-between px-5 pt-4 pb-3">
-      <h1 className="text-[28px] font-semibold tracking-tight">{children}</h1>
+    <div className="flex items-end justify-between px-5 pt-4 pb-3 lg:pt-9 lg:pb-5">
+      <h1 className="text-[28px] font-semibold tracking-tight lg:text-[32px]">{children}</h1>
       {right}
     </div>
   );

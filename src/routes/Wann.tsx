@@ -18,7 +18,7 @@ export function WannList({ profile }: { profile: Profile }) {
   useRealtime([{ table: "receipts", filter: `user_id=eq.${profile.id}` }, { table: "wann_calls" }], () => { void load(); }, [profile.id]);
   useEffect(() => { const t = window.setInterval(() => setNow(Date.now()), 30_000); return () => window.clearInterval(t); }, []);
   return (
-    <div className="mx-auto w-full max-w-2xl pb-6">
+    <div className="mx-auto w-full max-w-2xl pb-6 lg:max-w-3xl">
       <PageTitle right={<WannBadge />}>Wann</PageTitle>
       {!rows ? <div className="flex justify-center py-16"><Spinner /></div> : <WannGallery rows={rows} now={now} />}
     </div>

@@ -1,5 +1,6 @@
-// Admin › Clips: cut a 1–90 second piece of a guest video into a reel/story MP4 (vertical Fit, square or wide) with the
-// J logo top-left. The cut runs on GitHub Actions; this page marks the range, previews the framing and lists the clips.
+// Admin › Clips: cut 90 seconds of a guest video (from a start the admin picks; less only where the video ends) into a
+// reel/story MP4 (vertical Fit, square or wide) with the J logo top-left. The cut runs on GitHub Actions; this page picks
+// the start, previews the clip as it will look and lists the clips.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type Hls from "hls.js";
 import { Card, Empty, Notice, Spinner } from "../../components/ui";
@@ -67,7 +68,7 @@ export function AdminClips({ preview }: { preview?: { videos: VideoItem[]; clips
         {msg && <Notice tone={msg.ok ? "ok" : "warn"}>{msg.text}</Notice>}
         {!canMake && <Notice tone="warn">Clips are not set up yet. Save a GitHub token as the Supabase secret GITHUB_DISPATCH_TOKEN (see docs/clips.md).</Notice>}
         {!clips ? <div className="grid place-items-center py-10"><Spinner /></div>
-          : !clips.length ? <p className="text-[14px] text-muted">No clips yet. Mark a start and an end on the video, pick a shape, then press Make clip.</p>
+          : !clips.length ? <p className="text-[14px] text-muted">No clips yet. Pick a start on the video, choose a shape, then press Make clip.</p>
           : <ul className="space-y-2">{clips.map((c) => (
               <ClipItem key={c.id} c={c} busy={busy === c.id}
                 onDelete={() => act(c.id, () => deleteClip(c.id))}
@@ -90,8 +91,7 @@ function Cutter({ videos, videoId, onVideo, canMake, busy, preview, onMake }: {
   const [dur, setDur] = useState<number | null>(null);
   const [now, setNow] = useState(0);
   const [playing, setPlaying] = useState(false);
-  const [start, setStart] = useState<number | null>(null);
-  const [end, setEnd] = useState<number | null>(null);
+  const [start, setStart] = useState(0);
   const [shape, setShape] = useState<Shape>("vertical");
   const [loop, setLoop] = useState(false);
   const [crop, setCrop] = useState<Crop | null>(null);
@@ -130,21 +130,21 @@ function Cutter({ videos, videoId, onVideo, canMake, busy, preview, onMake }: {
     setNow(v.currentTime);
   }, [dur]);
   const toggle = useCallback(() => { const v = el.current; if (!v) return; if (v.paused) void v.play(); else v.pause(); }, []);
-  const markStart = useCallback(() => { const t = round(el.current?.currentTime ?? 0); setStart(t); setEnd((e) => (e != null && e > t && e - t <= MAX_CLIP_SEC ? e : Math.min(t + 15, dur ?? t + 15))); }, [dur]);
-  const markEnd = useCallback(() => { const t = round(el.current?.currentTime ?? 0); setEnd(t); setStart((s) => (s != null && s < t ? s : Math.max(0, t - 15))); }, []);
+  // the clip is always 90 seconds from the start, cut short only where the video ends
+  const end = Math.round(Math.min(start + MAX_CLIP_SEC, dur ?? start + MAX_CLIP_SEC) * 100) / 100;
+  const markStart = useCallback(() => setStart(round(el.current?.currentTime ?? 0)), []);
   const playLoop = useCallback(() => {
-    if (start == null || end == null) return;
     setLoop((on) => { const v = el.current; if (!on && v) { v.currentTime = start; void v.play(); } else v?.pause(); return !on; });
-  }, [start, end]);
+  }, [start]);
 
   // keep the loop inside the marks
   const onTime = () => {
     const v = el.current; if (!v) return;
     setNow(v.currentTime);
-    if (loop && start != null && end != null && (v.currentTime >= end || v.currentTime < start - 0.3)) v.currentTime = start;
+    if (loop && (v.currentTime >= end || v.currentTime < start - 0.3)) v.currentTime = start;
   };
 
-  // keys: Space play/pause, I start, O end, P loop, arrows 1 s (Shift 0.1 s)
+  // keys: Space play/pause, I start, P preview, arrows 1 s (Shift 0.1 s)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
@@ -153,17 +153,15 @@ function Cutter({ videos, videoId, onVideo, canMake, busy, preview, onMake }: {
       const k = e.key.toLowerCase();
       if (k === " " && !t?.closest("button")) { e.preventDefault(); toggle(); }
       else if (k === "i") markStart();
-      else if (k === "o") markEnd();
       else if (k === "p") playLoop();
       else if (k === "arrowleft" || k === "arrowright") { e.preventDefault(); seek(v.currentTime + (k === "arrowleft" ? -1 : 1) * (e.shiftKey ? 0.1 : 1)); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [toggle, markStart, markEnd, playLoop, seek]);
+  }, [toggle, markStart, playLoop, seek]);
 
-  const length = start != null && end != null ? end - start : null;
-  const problem = start == null || end == null ? "Mark a start and an end." : rangeProblem(start, end, dur);
-  const over = length != null && length > MAX_CLIP_SEC;
+  const length = Math.max(0, end - start);
+  const problem = rangeProblem(start, end, dur);
   const total = dur ?? 0;
 
   return (
@@ -194,21 +192,19 @@ function Cutter({ videos, videoId, onVideo, canMake, busy, preview, onMake }: {
             <span className="tabular ml-auto text-[14px] text-muted">{stamp(now)}{total ? ` / ${stamp(total)}` : ""}</span>
           </div>
         </div>
-        <ShapePreview video={el} shape={shape} crop={crop} now={now} />
+        <ShapePreview video={el} shape={shape} crop={crop} now={now} playing={playing} />
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Mark label="Start" hotkey="I" value={start} onSet={markStart} onChange={(t) => { setStart(t); }} onJump={() => start != null && seek(start)} />
-        <Mark label="End" hotkey="O" value={end} onSet={markEnd} onChange={(t) => { setEnd(t); }} onJump={() => end != null && seek(end)} />
-      </div>
-
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="text-[13px] text-muted">Clip length</p>
-          <p className={`tabular text-[28px] font-semibold leading-tight ${over ? "text-sell" : ""}`} aria-live="polite">
-            {length != null && length > 0 ? stamp(length) : "0:00.0"}<span className="text-[16px] font-normal text-muted"> / 1:30</span>
-          </p>
+      <div className="grid grid-cols-1 items-stretch gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+        <Mark label="Start" hotkey="I" value={start} onSet={markStart} onChange={setStart} onJump={() => seek(start)} />
+        <div className="rounded-[14px] border border-border p-3" aria-live="polite">
+          <p className="text-[13px] text-muted">Clip</p>
+          <p className="tabular mt-1 text-[28px] font-semibold leading-tight">{stamp(length)}</p>
+          <p className="tabular text-[13px] text-muted">ends at {stamp(end)}{length < MAX_CLIP_SEC - 0.05 && length > 0 ? ", where the video ends" : ""}</p>
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-end gap-4">
         <fieldset className="space-y-1.5">
           <legend className="text-[13px] text-muted">Shape</legend>
           <div className="inline-flex flex-wrap rounded-[12px] border border-border p-1">
@@ -240,18 +236,18 @@ function Cutter({ videos, videoId, onVideo, canMake, busy, preview, onMake }: {
         </div>
       )}
 
-      {problem && start != null && end != null && <p className="text-[14px] text-sell" role="status">{problem}</p>}
+      {problem && <p className="text-[14px] text-sell" role="status">{problem}</p>}
       <div className="flex flex-wrap gap-2">
-        <button type="button" onClick={playLoop} disabled={start == null || end == null || !!problem}
+        <button type="button" onClick={playLoop} disabled={!!problem}
           className="focus-ring inline-flex h-12 items-center rounded-[14px] border border-border px-5 text-[15px] disabled:opacity-40">
-          {loop ? "Stop preview" : "Preview loop"} <kbd className="ml-2 text-[12px] text-muted">P</kbd>
+          {loop ? "Stop preview" : "Preview clip"} <kbd className="ml-2 text-[12px] text-muted">P</kbd>
         </button>
-        <button type="button" disabled={!!problem || !canMake || busy} onClick={() => start != null && end != null && onMake(start, end, shape, crop)}
+        <button type="button" disabled={!!problem || !canMake || busy} onClick={() => onMake(start, end, shape, crop)}
           className="focus-ring chrome-bg inline-flex h-12 items-center rounded-[14px] px-6 text-[15px] font-medium text-black transition active:scale-[0.98] disabled:opacity-40">
           {busy ? <Spinner /> : "Make clip"}
         </button>
       </div>
-      <p className="text-[13px] text-muted">Keys: Space plays or pauses, I sets the start, O sets the end, P previews the loop, the arrow keys move 1 second (with Shift, 0.1 second).</p>
+      <p className="text-[13px] text-muted">Keys: Space plays or pauses, I sets the start, P previews the clip, the arrow keys move 1 second (with Shift, 0.1 second). Clips are 1:30 long.</p>
     </Card>
   );
 }
@@ -275,10 +271,10 @@ function Timeline({ total, now, start, end, onSeek }: { total: number; now: numb
   );
 }
 
-function Mark({ label, hotkey, value, onSet, onChange, onJump }: { label: string; hotkey: string; value: number | null; onSet: () => void; onChange: (t: number) => void; onJump: () => void }) {
-  const [text, setText] = useState(value == null ? "" : stamp(value));
+function Mark({ label, hotkey, value, onSet, onChange, onJump }: { label: string; hotkey: string; value: number; onSet: () => void; onChange: (t: number) => void; onJump: () => void }) {
+  const [text, setText] = useState(stamp(value));
   const [bad, setBad] = useState(false);
-  useEffect(() => { setText(value == null ? "" : stamp(value)); setBad(false); }, [value]);
+  useEffect(() => { setText(stamp(value)); setBad(false); }, [value]);
   const id = `mark-${label.toLowerCase()}`;
   const commit = () => { if (!text.trim()) return; const t = parseStamp(text); if (t == null) { setBad(true); return; } onChange(round(t)); };
   return (
@@ -289,12 +285,12 @@ function Mark({ label, hotkey, value, onSet, onChange, onJump }: { label: string
           onChange={(e) => { setText(e.target.value); setBad(false); }} onBlur={commit}
           onKeyDown={(e) => { if (e.key === "Enter") { commit(); (e.target as HTMLInputElement).blur(); } }}
           className={`focus-ring tabular h-10 w-28 min-w-0 rounded-[10px] border bg-surface-2 px-2.5 text-[16px] ${bad ? "border-sell" : "border-border"}`} />
-        <Small onClick={onSet}>Set to now <kbd className="ml-1.5 text-[12px] text-muted">{hotkey}</kbd></Small>
-        <Small tone="quiet" onClick={onJump} disabled={value == null}>Go</Small>
+        <Small onClick={onSet}>Start here <kbd className="ml-1.5 text-[12px] text-muted">{hotkey}</kbd></Small>
+        <Small tone="quiet" onClick={onJump}>Go</Small>
       </div>
       <div className="mt-2 flex gap-1.5">
         {([-1, -0.1, 0.1, 1] as const).map((d) => (
-          <Small key={d} tone="quiet" disabled={value == null} onClick={() => value != null && onChange(round(Math.max(0, value + d)))} aria-label={`${label} ${d > 0 ? "plus" : "minus"} ${Math.abs(d)} second`}>
+          <Small key={d} tone="quiet" onClick={() => onChange(round(Math.max(0, value + d)))} aria-label={`${label} ${d > 0 ? "plus" : "minus"} ${Math.abs(d)} second`}>
             {d > 0 ? "+" : "−"}{Math.abs(d)}
           </Small>
         ))}
@@ -304,11 +300,11 @@ function Mark({ label, hotkey, value, onSet, onChange, onJump }: { label: string
 }
 
 /** How the clip will be framed: the current frame drawn the way the cut will draw it, with the logo. */
-function ShapePreview({ video, shape, crop, now }: { video: React.RefObject<HTMLVideoElement | null>; shape: Shape; crop: Crop | null; now: number }) {
+function ShapePreview({ video, shape, crop, now, playing }: { video: React.RefObject<HTMLVideoElement | null>; shape: Shape; crop: Crop | null; now: number; playing: boolean }) {
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const logo = useRef<HTMLImageElement | null>(null);
   const info = SHAPE_INFO[shape];
-  const H = 240, W = Math.round((H * info.w) / info.h);
+  const H = 480, W = Math.round((H * info.w) / info.h);   // drawn at twice the shown size, so it stays sharp
   const [ready, setReady] = useState(0);
   useEffect(() => {   // draw as soon as the first frame is there, and after each seek
     const v = video.current; if (!v) return;
@@ -316,6 +312,14 @@ function ShapePreview({ video, shape, crop, now }: { video: React.RefObject<HTML
     v.addEventListener("loadeddata", bump); v.addEventListener("seeked", bump);
     return () => { v.removeEventListener("loadeddata", bump); v.removeEventListener("seeked", bump); };
   }, [video]);
+  const [frameNo, setFrameNo] = useState(0);
+  useEffect(() => {   // while the video plays, redraw every frame: the preview plays the clip as it will look
+    if (!playing) return;
+    let id = 0;
+    const next = () => { setFrameNo((n) => n + 1); id = requestAnimationFrame(next); };
+    id = requestAnimationFrame(next);
+    return () => cancelAnimationFrame(id);
+  }, [playing]);
   useEffect(() => {
     const c = canvas.current, v = video.current, ctx = c?.getContext("2d");
     if (!c || !ctx) return;
@@ -327,7 +331,7 @@ function ShapePreview({ video, shape, crop, now }: { video: React.RefObject<HTML
     try {
       if (shape !== "wide" || crop) {
         const cover = Math.max(W / vw, H / vh);
-        ctx.save(); ctx.filter = "blur(8px) brightness(0.88) saturate(0.9)";
+        ctx.save(); ctx.filter = "blur(16px) brightness(0.88) saturate(0.9)";
         ctx.drawImage(v, sx, sy, vw, vh, (W - vw * cover) / 2, (H - vh * cover) / 2, vw * cover, vh * cover); ctx.restore();
       }
       const fit = Math.min(W / vw, H / vh);
@@ -335,7 +339,7 @@ function ShapePreview({ video, shape, crop, now }: { video: React.RefObject<HTML
       const l = logo.current, scale = W / info.w;
       if (l?.complete) { const lw = (shape === "wide" ? 80 : shape === "square" ? 64 : 72) * scale, m = (shape === "square" ? 40 : 48) * scale; ctx.drawImage(l, m, m, lw, (lw * l.naturalHeight) / l.naturalWidth); }
     } catch { /* a frame that cannot be drawn yet */ }
-  }, [video, shape, crop, now, ready, W, H, info.w]);
+  }, [video, shape, crop, now, ready, frameNo, W, H, info.w]);
   return (
     <figure className="flex flex-col items-center gap-2 xl:w-[180px]">
       <img ref={logo} src="/icons/clip-logo.png" alt="" hidden />

@@ -21,7 +21,7 @@ export function Tracker({ profile, reload }: { profile: Profile; reload: () => P
   const connected = link?.last_heartbeat && Date.now() - new Date(link.last_heartbeat).getTime() < 3 * 60_000;
   const url = `${supabaseUrl}/functions/v1/tracker-report`;
   return (
-    <div className="mx-auto w-full max-w-md pb-6">
+    <div className="mx-auto w-full max-w-md lg:max-w-3xl pb-6">
       <PageTitle>MT5 tracker</PageTitle>
       <div className="px-4 space-y-4">
         <p className="text-[14px] text-muted">A read-only EA on your own MT5 (PC or VPS) tells J which signals you actually took and keeps your balance up to date. It works with the investor password and never trades.</p>

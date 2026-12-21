@@ -26,7 +26,7 @@ export function ReportRoute({ profile }: { profile: Profile }) {
   };
   const first = (u?.name ?? profile.name ?? profile.email.split("@")[0]).split(" ")[0];
   return (
-    <div className="mx-auto flex h-full w-full max-w-md flex-col">
+    <div className="mx-auto flex h-full w-full max-w-md lg:max-w-2xl flex-col">
       <header className="flex h-12 items-center px-4"><button type="button" onClick={() => nav("/reports")} className="focus-ring -ml-2 h-11 w-11 text-muted" aria-label="Back">←</button><p className="text-[15px]">{title}</p></header>
       <div className="scroll-area px-4 pb-6 space-y-4">
         <Card className="p-4">

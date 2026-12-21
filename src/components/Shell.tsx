@@ -4,6 +4,7 @@ import { AmountSheet } from "./AmountSheet";
 import type { Profile } from "../lib/types";
 import { hasForex } from "../lib/channels";
 import { isNative } from "../lib/platform";
+import { Logo } from "./ui";
 
 const Icon = {
   signals: (a: boolean) => <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={a ? 2.2 : 1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4" /></svg>,
@@ -16,7 +17,8 @@ const Icon = {
   admin: (a: boolean) => <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={a ? 2.2 : 1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z" /></svg>,
 };
 
-/** Fixed full-height frame; the bottom menu is the last flex row, never position: fixed. */
+/** Fixed full-height frame. Phones and tablets: the bottom menu is the last flex row, never position: fixed. Computers
+ *  (1024 px and wider): the same buttons as a menu down the left side, and pages get the room a big screen has. */
 export function Shell({ profile, reload, previewAsk, channels }: { profile: Profile; reload?: () => Promise<void>; previewAsk?: boolean; channels?: string[] | null }) {
   const has = (c: string) => channels === undefined || (channels ?? []).includes(c);   // previews pass nothing and show every tab
   const { pathname } = useLocation();
@@ -39,14 +41,35 @@ export function Shell({ profile, reload, previewAsk, channels }: { profile: Prof
     { to: "/settings", label: "Settings", icon: Icon.settings, also: ["/reports", "/portfolio"] },   // reports and the portfolio open from Settings
     ...(profile.role === "admin" ? [{ to: "/admin", label: "Admin", icon: Icon.admin, also: [] as string[] }] : []),
   ];
+  const isOn = (t: (typeof tabs)[number], active: boolean) => active || t.also.some((p) => pathname === p || pathname.startsWith(`${p}/`));   // or a page that lives under this tab
+  const account = new Set(["/settings", "/admin"]);   // on a computer these sit apart, at the bottom of the side menu
+  const sideLink = (t: (typeof tabs)[number]) => (
+    <NavLink key={t.to} to={t.to} end={t.to === "/"}
+      className={({ isActive }) => `focus-ring flex h-11 items-center gap-3 rounded-[12px] px-3 text-[15px] transition-colors ${isOn(t, isActive) ? "bg-surface-2 text-text" : "text-muted hover:bg-surface hover:text-text"}`}>
+      {({ isActive }) => (<><span aria-hidden className="grid h-6 w-6 shrink-0 place-items-center [&>svg]:h-[22px] [&>svg]:w-[22px]">{t.icon(isOn(t, isActive))}</span>{t.label}</>)}
+    </NavLink>
+  );
   return (
     <div className="app-frame">
+    <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+      <aside className="hidden w-60 shrink-0 flex-col border-r border-border px-3 pb-4 pt-5 lg:flex" aria-label="Main">
+        <div className="flex items-center gap-3 px-3 pb-6">
+          <Logo size={34} className="rounded-[10px]" />
+          <span className="min-w-0">
+            <span className="chrome block text-[17px] font-semibold leading-tight">J</span>
+            {profile.name && <span className="block truncate text-[13px] text-muted">{profile.name}</span>}
+          </span>
+        </div>
+        <nav className="flex flex-col gap-1" aria-label="Signals">{tabs.filter((t) => !account.has(t.to)).map(sideLink)}</nav>
+        <nav className="mt-auto flex flex-col gap-1 border-t border-border pt-3" aria-label="Account">{tabs.filter((t) => account.has(t.to)).map(sideLink)}</nav>
+      </aside>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="scroll-area">
         <Outlet />
       </div>
       <AmountSheet open={askAmount} onClose={() => setAskLater(true)} amount={profile.default_amount ?? 100} onSaved={reload ?? (async () => undefined)} first preview={previewAsk} />
       {!fullScreen && (
-        <nav className="shrink-0 border-t border-border bg-bg pb-[env(safe-area-inset-bottom)]" aria-label="Main">
+        <nav className="shrink-0 border-t border-border bg-bg pb-[env(safe-area-inset-bottom)] lg:hidden" aria-label="Main">
           <div className="mx-auto flex max-w-lg">
             {tabs.map((t) => {
               const under = t.also.some((p) => pathname === p || pathname.startsWith(`${p}/`));   // a page that lives under this tab
@@ -59,6 +82,8 @@ export function Shell({ profile, reload, previewAsk, channels }: { profile: Prof
           </div>
         </nav>
       )}
+      </div>
+    </div>
     </div>
   );
 }

@@ -24,7 +24,7 @@ export function AlertInbox({ load = fromServer }: { load?: () => Promise<Notice[
     return () => { alive = false; clearInterval(t); };
   }, [load]);
   return (
-    <div className="mx-auto w-full max-w-md pb-6">
+    <div className="mx-auto w-full max-w-md lg:max-w-3xl pb-6">
       <PageTitle>Alerts</PageTitle>
       {rows == null && !error ? <div className="flex justify-center py-16"><Spinner /></div> : null}
       {rows == null && error ? <p role="alert" className="px-4 text-[15px] text-muted">Could not load the alerts: {error}</p> : null}

@@ -19,14 +19,18 @@ clip. Guests and members SHALL NOT see the page, its navigation entry, or any cl
 - **WHEN** the admin opens Admin and selects the Clips tab
 - **THEN** the Clips page shows the guest video picker and the clip list
 
-### Requirement: Admin marks a clip range
-The admin SHALL pick a guest video, play it, and mark a start and an end. The range SHALL lie inside the video and
-last from 1 to 90 seconds. The page SHALL show the selected length and SHALL not allow Make clip while the range is
-invalid.
+### Requirement: Admin picks a clip start
+The admin SHALL pick a guest video, play it, and pick only a start. The clip SHALL run 90 seconds from the start, or
+to the end of the video when that comes sooner; the page SHALL show the clip length and where it ends, and SHALL not
+allow Make clip when less than 1 second is left after the start.
 
-#### Scenario: Range too long
-- **WHEN** the admin marks a start at 10:00 and an end at 11:45
-- **THEN** the page shows that the clip is 1:45, over the 1:30 limit, and Make clip is disabled
+#### Scenario: Fixed length
+- **WHEN** the admin picks a start at 10:00 in a 78-minute video
+- **THEN** the page shows a 1:30 clip ending at 11:30, and Make clip cuts 10:00 to 11:30
+
+#### Scenario: Near the end of the video
+- **WHEN** the admin picks a start 40 seconds before the video ends
+- **THEN** the page shows a 0:40 clip that ends where the video ends
 
 #### Scenario: Server rejects an invalid range
 - **WHEN** a create request arrives with an end before the start, a length over 90 seconds, or an end past the
@@ -34,12 +38,13 @@ invalid.
 - **THEN** the service refuses it with 400 and a plain reason, and no job starts
 
 ### Requirement: Admin previews the selection
-The page SHALL play the marked range on a loop so the admin can check it before making the clip, and SHALL show how
-the chosen shape will frame it.
+The page SHALL play the clip's range on a loop so the admin can check it before making the clip, and SHALL show how
+the chosen shape (and crop) will frame it, moving with the video while it plays.
 
 #### Scenario: Loop preview
-- **WHEN** the admin presses Preview with a valid range
-- **THEN** playback starts at the start mark and jumps back to it on reaching the end mark until stopped
+- **WHEN** the admin presses Preview clip
+- **THEN** playback starts at the start and jumps back to it on reaching the clip's end until stopped, and the framing
+  preview plays along
 
 ### Requirement: Clip shapes
 Each clip SHALL be made in one shape: Vertical 9:16 Fit (1080×1920, default), Square 1:1 Fit (1080×1080) or Wide 16:9
@@ -84,7 +89,13 @@ subtitles, titles or other text.
 
 ### Requirement: Clip output format
 Each clip SHALL be an MP4 with H.264 video and AAC audio, playable on iPhone, Android and the Instagram/TikTok
-uploaders, with the source audio kept and its length matching the marked range to within half a second.
+uploaders, with the source audio kept and its length matching the clip's range to within half a second. The cut SHALL
+read the best file Bunny has (the uploaded original when kept, else the 1080p MP4) and encode for quality (x264 slow,
+CRF 17, sharp scaling) while keeping a 90-second clip under the 50 MB file limit.
+
+#### Scenario: Size limit
+- **WHEN** the admin makes a 90-second clip of the busiest footage
+- **THEN** the file stays under 50 MB
 
 #### Scenario: Audio and length
 - **WHEN** the admin makes a 30-second clip from a video with sound

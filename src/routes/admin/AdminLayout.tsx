@@ -23,9 +23,9 @@ export function AdminLayout() {
   const wide = path.startsWith("/admin/tjr");      // charts and tables: use the room a tablet or desktop has
   const studio = path.startsWith("/admin/clips");  // video editing: made for a computer screen
   return (
-    <div className={`mx-auto w-full max-w-md pb-6 ${wide ? "md:max-w-3xl" : ""} ${studio ? "md:max-w-3xl lg:max-w-6xl" : ""}`}>
+    <div className={`mx-auto w-full max-w-md pb-6 lg:max-w-4xl ${wide ? "md:max-w-3xl lg:max-w-5xl" : ""} ${studio ? "md:max-w-3xl lg:max-w-6xl" : ""}`}>
       <PageTitle>Admin</PageTitle>
-      <nav className="flex gap-1 overflow-x-auto px-4 pb-3 [scrollbar-width:none]" aria-label="Admin sections">
+      <nav className="flex gap-1 overflow-x-auto px-4 pb-3 [scrollbar-width:none] lg:flex-wrap lg:gap-1.5 lg:overflow-visible lg:pb-5" aria-label="Admin sections">
         {tabs.map((t) => (
           <NavLink key={t.to} to={t.to} end={t.end} className={({ isActive }) => `focus-ring shrink-0 rounded-full px-3.5 h-9 inline-flex items-center text-[14px] ${isActive ? "bg-text text-black" : "bg-surface-2 text-muted"}`}>{t.label}</NavLink>
         ))}

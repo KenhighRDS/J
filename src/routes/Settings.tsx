@@ -16,7 +16,7 @@ export function Settings({ profile, reload }: { profile: Profile; reload: () => 
   const amount = profile.default_amount ?? 100;
   const money = profile.balance != null ? `${profile.balance.toLocaleString(undefined, { maximumFractionDigits: 0 })} ${profile.balance_currency ?? ""}` : "Not set";
   return (
-    <div className="mx-auto w-full max-w-md pb-6">
+    <div className="mx-auto w-full max-w-md lg:max-w-3xl pb-6">
       <PageTitle>Settings</PageTitle>
       <div className="px-4 space-y-4">
         <NotificationsCard profile={profile} />

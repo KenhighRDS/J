@@ -32,10 +32,10 @@ export function StocksList({ profile, preview, asset = "stock" }: { profile: Pro
   useEffect(() => { void load(); }, [load]);
   useRealtime([{ table: "stock_picks" }, { table: "stock_positions", filter: `user_id=eq.${profile.id}` }], () => { void load(); }, [profile.id, asset]);
 
-  if (!picks) return <div className="mx-auto w-full max-w-md"><PageTitle>{title}</PageTitle><div className="flex justify-center py-16"><Spinner /></div></div>;
+  if (!picks) return <div className="mx-auto w-full max-w-md lg:max-w-3xl"><PageTitle>{title}</PageTitle><div className="flex justify-center py-16"><Spinner /></div></div>;
   const open = picks.filter((k) => k.status === "open"), closed = picks.filter((k) => k.status === "closed");
   return (
-    <div className="mx-auto w-full max-w-md pb-6">
+    <div className="mx-auto w-full max-w-md pb-6 lg:max-w-3xl">
       <PageTitle>{title}</PageTitle>
       <Link to="/portfolio" className="focus-ring mx-4 mb-3 flex items-center gap-3 rounded-[16px] border border-chrome-3/50 bg-surface-2 px-4 py-3">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden className="shrink-0 text-chrome-2"><path d="M11 4a8.5 8.5 0 1 0 9 9h-9z" /><path d="M15 3.6A8.5 8.5 0 0 1 20.4 9H15z" /></svg>
@@ -46,7 +46,7 @@ export function StocksList({ profile, preview, asset = "stock" }: { profile: Pro
         ? <Empty title="No crypto picks yet" body="J scans the most traded coins every day at midnight UTC. When one clears the bar, it lands here with the reasons and the plan." />
         : <Empty title="No stock picks yet" body="J scans the market after each US close. When a stock clears the bar, it lands here with the reasons and the plan." />)}
       {open.length > 0 && (
-        <section className="space-y-2 px-4">
+        <section className="space-y-2 px-4 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
           {open.map((k) => {
             const move = pickMovePct(k); const pos = mine[k.id]; const line = pos ? stockLine(pos, k) : null;
             return (
@@ -167,7 +167,7 @@ export function StockRoute({ profile, preview, asset = "stock" }: { profile: Pro
     : [];
 
   return (
-    <div className="mx-auto w-full max-w-md px-4 pb-8">
+    <div className="mx-auto w-full max-w-md px-4 pb-8 lg:max-w-2xl">
       <header className="flex h-12 items-center">
         <button type="button" onClick={() => nav(base)} className="focus-ring -ml-2 flex h-11 items-center gap-1 px-2 text-[15px] text-muted"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M15 5l-7 7 7 7" /></svg>{coin ? "Crypto" : "Stocks"}</button>
       </header>

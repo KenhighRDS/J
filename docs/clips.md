@@ -5,18 +5,25 @@ Short MP4 cuts of the guest videos for reels and stories. Admin only.
 ## Using it
 
 1. Admin › Clips, pick a video. It plays here even if it is hidden from guests.
-2. Play to the moment you want. Press **I** (or "Set to now" under Start), then play on and press **O** for the end.
-   Fine-tune with the −1 / −0.1 / +0.1 / +1 buttons or type a time like `12:34.5`.
+2. Play to the moment you want and press **Start here** (or **I**). Fine-tune with the −1 / −0.1 / +0.1 / +1 buttons
+   or type a time like `12:34.5`. The clip is always 1:30 from the start (shorter only if the video ends first).
 3. Pick a shape. **Vertical 9:16** is for reels, stories and TikTok: the whole picture sits in the middle and a blurred
    copy fills the top and bottom. **Square 1:1** is the same look for feed posts. **Wide 16:9** is the original frame.
-4. **Preview loop** (or **P**) plays just the marked part over and over. Then press **Make clip**.
+   **Part of it** crops to a box you draw on the video; **Fill the screen** makes the box the clip's shape.
+4. **Preview clip** (or **P**) plays the clip over and over; the small frame on the right plays it as it will look.
+   Then press **Make clip**.
 5. The clip shows up on the right: Waiting, Making, then Ready, usually in 2 to 4 minutes. Press **Download**.
 
-Each clip is 1 to 90 seconds, H.264 + AAC MP4, with the small J logo top-left and no text. Clips are deleted
-automatically after 7 days; delete them sooner if you like. After a delete, a download link you already copied can keep working for about a minute (Supabase's
-cache), then stops.
+Each clip is 90 seconds (less only at the end of a video), H.264 + AAC MP4, with the small J logo top-left and no
+text. Quality: the cut reads Bunny's original upload when the library keeps original files (Bunny › Stream › your
+library › Encoding › Keep original files), else the 1080p MP4, and encodes with x264 slow at CRF 17. The download is
+that file as made; nothing re-compresses it. A 90-second clip stays under the 50 MB file limit of the free Supabase
+plan. A cropped clip is enlarged from part of the picture, so it is only as sharp as that part.
 
-Keys: Space play/pause, I start, O end, P preview loop, ←/→ one second (Shift: a tenth).
+Clips are deleted automatically after 7 days; delete them sooner if you like. After a delete, a download link you
+already copied can keep working for about a minute (Supabase's cache), then stops.
+
+Keys: Space play/pause, I start, P preview clip, ←/→ one second (Shift: a tenth).
 
 ## One-time setup (owner)
 

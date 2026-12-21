@@ -24,16 +24,16 @@ export function Home({ profile, channels }: { profile: Profile; channels?: strin
   useRealtime([{ table: "receipts", filter: `user_id=eq.${profile.id}` }, { table: "signals" }], () => { void load(); }, [profile.id]);
   useEffect(() => { const t = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(t); }, []);
 
-  if (!rows) return <div className="mx-auto w-full max-w-md"><PageTitle>Signals</PageTitle><div className="flex justify-center py-16"><Spinner /></div></div>;
+  if (!rows) return <div className="mx-auto w-full max-w-md lg:max-w-3xl"><PageTitle>Signals</PageTitle><div className="flex justify-center py-16"><Spinner /></div></div>;
   const live = rows.filter((r) => r.signal.status === "live" || r.signal.status === "triggered");
   const history = rows.filter((r) => !live.includes(r));
   return (
-    <div className="mx-auto w-full max-w-md pb-4">
+    <div className="mx-auto w-full max-w-md lg:max-w-3xl pb-4">
       <PageTitle>Signals</PageTitle>
       {wann && <Link to="/wann" className="focus-ring mx-4 mb-3 flex items-center gap-3 rounded-[16px] border border-border bg-surface px-4 py-3"><WannBadge /><span className="flex-1 text-[15px]">{wann.live} live {wann.live === 1 ? "call" : "calls"} this week</span><span className="text-muted">›</span></Link>}
       {rows.length === 0 && <Empty title="No signals yet" body="When a trade is called, it rings here with everything to copy." />}
       {live.length > 0 && (
-        <section className="px-4 space-y-2">
+        <section className="px-4 space-y-2 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
           {live.map((r) => {
             const s = r.signal; const left = s.expires_at ? new Date(s.expires_at).getTime() - now : null;
             return (
