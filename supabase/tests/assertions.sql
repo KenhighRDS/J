@@ -623,6 +623,26 @@ do $$ declare ok boolean := false; begin
   assert ok, 'nobody can write a command except through the checked functions';
 end $$;
 reset role;
+-- ---------- terminal: the broker's whole symbol list, with MT5's folders (EA 1.13) ----------
+create temp table _mw (mw text[], seen timestamptz);
+insert into _mw select market_watch, last_sync from public.terminal_links where user_id = '11111111-1111-1111-1111-111111111111';
+do $$ declare k text := (select t.k from _term t where t.who = 'admin'); begin
+  perform public.terminal_sync(k, jsonb_build_object('v', '1.13', 'pos', '[]'::jsonb, 'ord', '[]'::jsonb,
+    'mw', (select jsonb_agg('S' || g) from generate_series(1, 2500) g) || '["BTCUSD", "ETHUSD"]'::jsonb,
+    'mwp', (select jsonb_agg('Stocks/US'::text) from generate_series(1, 2500)) || '["Crypto", "<b>"]'::jsonb));
+  assert (select cardinality(market_watch) = 2502 and market_watch[2501] = 'BTCUSD' and market_paths[2501] = 'Crypto' and market_paths[1] = 'Stocks/US'
+            and market_paths[2502] = '' from public.terminal_links where user_id = '11111111-1111-1111-1111-111111111111'),
+    'past 2000 symbols the whole list is kept, each with its folder; a folder that is not plain text is dropped';
+end $$;
+grant select on _mw to authenticated;
+set role authenticated; set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+do $$ declare m jsonb := public.terminal_market_list(); begin
+  assert jsonb_array_length(m -> 's') = 2502 and m -> 's' ->> 2500 = 'BTCUSD' and m -> 'p' ->> 2500 = 'Crypto', 'the picker gets names and folders side by side';
+end $$;
+reset role;
+update public.terminal_links set market_watch = (select mw from _mw), market_paths = '{}', last_sync = (select seen from _mw)
+ where user_id = '11111111-1111-1111-1111-111111111111';
+
 -- ---------- terminal workspace: several charts, drawings, alerts ----------
 -- a netting account, and an account switch
 do $$ declare k text := (select t.k from _term t where t.who = 'admin'); r text; begin

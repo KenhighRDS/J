@@ -102,7 +102,7 @@ too. J has no measured hit rate for them yet.
 
 ## Symbols
 
-The symbol list is everything the broker offers, not only what MT5's Market Watch shows; adding a symbol to the watchlist switches it on in MT5. "Add all FX pairs, gold and oil" adds the 28 pairs of the eight major currencies, gold, silver and both oils in one go, under the names this broker uses (suffixes such as `.s` or `m` are recognised; what the broker does not have is skipped). The watchlist holds up to 80 symbols.
+The symbol list is everything the broker offers, not only what MT5's Market Watch shows: forex, metals, indices, stocks, and crypto (spot or futures) if the broker has them, under the broker's own names. Adding a symbol to the watchlist switches it on in MT5. With EA 1.13 or newer the list has no limit (it stopped at 2000 before, which cut off crypto on brokers that list thousands of stocks) and is sorted into MT5's own folders: Forex, Crypto, Indices and so on, as chips above the list. Searching for a folder name ("crypto") finds its symbols too. J can only show what the MT5 it is linked to offers: to trade Bybit's crypto, link the MT5 of a Bybit account. "Add all FX pairs, gold and oil" adds the 28 pairs of the eight major currencies, gold, silver and both oils in one go, under the names this broker uses (suffixes such as `.s` or `m` are recognised; what the broker does not have is skipped). The watchlist holds up to 80 symbols.
 
 ## Drawing on the chart
 
@@ -128,7 +128,16 @@ Every open trade and pending order of the chart's symbol is drawn without openin
 - an arrow on the candle where each open trade started;
 - closed trades (see below): an arrow at the open, a square at the close with the result in pips, and a dashed line between.
 
-Labels of lines that sit close together stand side by side. Closed trades can be taken off the charts with the switch in the History tab.
+Labels of lines that sit close together stand side by side.
+
+Every open trade, whether opened from J, by hand in MT5 or by another EA, is also drawn as a long or short position box,
+as the position tools of a charting app draw it: green from the entry to the target, red from the entry to the stop, from
+the candle the trade opened on to the right edge of the chart. The stretch the price has run so far is shaded darker, green
+while the trade is ahead and red while it is behind. Tags in the box give the target and the stop in pips, and on the
+entry the side, the result so far in pips and the reward-to-risk ratio. Drag the stop or the target and the box follows. A
+trade opened a few candles ago gets room to the right of the newest candle so its box can be read (at most a third of the
+chart's width, and only while the chart shows the newest candles). A trade with no stop or no target has only the half it
+has. The boxes are not in shared pictures. Closed trades can be taken off the charts with the switch in the History tab.
 
 ## Trade history
 

@@ -5,17 +5,17 @@ import { useCandles, type TerminalApi, type Tf } from "../../lib/terminal/api";
 import type { Drawing, Tool } from "../../lib/terminal/draw";
 import { fmtPrice, mergeTail, toBars, type SymbolInfo } from "../../lib/terminal/math";
 import type { Pattern } from "../../lib/terminal/types";
-import { Chart, type ChartFocus, type ChartLine, type ChartTrade, type ChartView, type IndicatorKey } from "./Chart";
+import { Chart, type ChartFocus, type ChartLine, type ChartPosition, type ChartTrade, type ChartView, type IndicatorKey } from "./Chart";
 import { DrawLayer } from "./Draw";
 import { patternName, patternState } from "./Scanner";
 import { ShareChart } from "./ShareChart";
 
 export type Cell = { symbol: string | null; tf: Tf };
 
-export function ChartCell({ api, cell, linked, sym, tail, indicators, lines, onMove, pattern, onPatternClose, focus, trades, drawings, onDraw, tool, color, onToolDone, active, multi, onActivate, emptyText, sharing, onShareClose }: {
+export function ChartCell({ api, cell, linked, sym, tail, indicators, lines, onMove, pattern, onPatternClose, focus, trades, positions, drawings, onDraw, tool, color, onToolDone, active, multi, onActivate, emptyText, sharing, onShareClose }: {
   api: TerminalApi; cell: Cell; linked: boolean; sym: SymbolInfo | undefined; tail: number[][] | undefined;
   indicators: IndicatorKey[]; lines: ChartLine[]; onMove: (id: string, price: number) => void; pattern: Pattern | null; onPatternClose: () => void;
-  focus: ChartFocus | null; trades: ChartTrade[];
+  focus: ChartFocus | null; trades: ChartTrade[]; positions: ChartPosition[];
   drawings: Drawing[]; onDraw: (items: Drawing[]) => void; tool: Tool; color: string; onToolDone: () => void;
   /** the chart the header, the ticket and the drawing tools act on */
   active: boolean; multi: boolean; onActivate: () => void; emptyText: string; sharing: boolean; onShareClose: () => void;
@@ -52,7 +52,7 @@ export function ChartCell({ api, cell, linked, sym, tail, indicators, lines, onM
         </div>
       ) : null}
       <div className="relative min-h-0 flex-1">
-        <Chart bars={bars} digits={digits} tick={tick} lines={lines} onMove={onMove} indicators={indicators} pattern={pattern} message={message} view={view} focus={focus} trades={trades}>
+        <Chart bars={bars} digits={digits} tick={tick} lines={lines} onMove={onMove} indicators={indicators} pattern={pattern} message={message} view={view} focus={focus} trades={trades} positions={positions}>
           <DrawLayer view={view} items={drawings} onChange={onDraw} tool={active ? tool : "none"} color={color} onToolDone={onToolDone} />
         </Chart>
         {pattern && bars.length ? (

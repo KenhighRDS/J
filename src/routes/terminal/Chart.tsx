@@ -8,7 +8,7 @@ import {
 } from "lightweight-charts";
 import type { Bar, Pattern } from "../../lib/terminal/types";
 import { atr, bollinger, closes, ema, macd, rsi } from "../../lib/terminal/indicators";
-import { barTimeOf, fmtPrice, focusRange, indexOfTime, timeOfIndex } from "../../lib/terminal/math";
+import { barTimeOf, fmtPips, fmtPrice, focusRange, indexOfTime, positionFigures, timeOfIndex } from "../../lib/terminal/math";
 
 export type ChartLine = {
   id: string; price: number; tone: "entry" | "sl" | "tp" | "ghost" | "alert";
@@ -26,6 +26,17 @@ export type ChartTrade = {
   /** next to the close mark, e.g. "+12.5 pips" */
   text?: string;
   tone?: "up" | "down" | "flat";
+};
+/** An open trade drawn as a long or short position box: green from the entry to the target, red from the entry to the
+ *  stop, from the candle it opened on to the right edge, with the stretch it has run so far shaded darker. `slLine` and
+ *  `tpLine` name its draggable lines, so the box follows a level while it is being dragged. Pips only, never money. */
+export type ChartPosition = {
+  id: string; side: "buy" | "sell"; openT: number | null; entry: number; sl: number | null; tp: number | null;
+  /** the price the trade would close at now */
+  now: number | null;
+  /** one pip, in price */
+  pip: number;
+  slLine?: string; tpLine?: string;
 };
 /** A stretch of time to bring into view. `n` changes when the same stretch is asked for again. */
 export type ChartFocus = { from: number; to: number; n: number };
@@ -75,6 +86,8 @@ type Props = {
   focus?: ChartFocus | null;
   /** open and closed trades to mark on the candles */
   trades?: ChartTrade[];
+  /** open trades to draw as long and short position boxes */
+  positions?: ChartPosition[];
   /** 1 on screen. A picture for sharing is drawn bigger (2 or 3): text, candles and lines grow together. */
   scale?: number;
   /** layers on top of the chart (the drawing canvas) */
@@ -82,9 +95,11 @@ type Props = {
 };
 
 const NO_TRADES: ChartTrade[] = [];
+const NO_POSITIONS: ChartPosition[] = [];
+const ZONE = { tp: "rgba(47,191,113,0.15)", sl: "rgba(229,72,77,0.15)", tpRun: "rgba(47,191,113,0.30)", slRun: "rgba(229,72,77,0.30)" };
 const HS_LABEL = ["Shoulder", "", "Head", "", "Shoulder"];
 
-export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, message, view, range, focus, trades = NO_TRADES, scale = 1, children }: Props) {
+export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, message, view, range, focus, trades = NO_TRADES, positions = NO_POSITIONS, scale = 1, children }: Props) {
   const wide = (n: number) => Math.max(1, Math.min(4, Math.round(n * scale))) as 1 | 2 | 3 | 4;
   const box = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
@@ -112,6 +127,8 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
   const handles = useRef(new Map<string, HTMLElement>());
   const shown = useRef({ first: 0, last: 0, len: 0 });
   const legend = useRef<HTMLDivElement>(null);
+  const boxes = useRef<HTMLCanvasElement>(null);
+  const positionsRef = useRef(positions); positionsRef.current = positions;
   const barsRef = useRef(bars); barsRef.current = bars;
   // a line being moved (pointer or keys) shows its new price here until it is released
   const [moving, setMoving] = useState<{ id: string; price: number } | null>(null);
@@ -169,7 +186,53 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
         put.push({ y: o.y, right: x + w + 6 });
         o.el.style.visibility = "visible"; o.el.style.transform = `translate(${x}px, ${o.y}px)`;
       }
+      paintBoxes();
       raf = requestAnimationFrame(place);
+    };
+    // long and short position boxes, repainted only when something they depend on moved
+    let painted = "";
+    const paintBoxes = () => {
+      const cv = boxes.current, list = positionsRef.current, b = barsRef.current, ts = c.timeScale();
+      if (!cv) return;
+      const x0 = ts.logicalToCoordinate(0 as Logical), x1 = ts.logicalToCoordinate(1 as Logical);
+      const m = movingRef.current, level = (id: string | undefined, p: number | null) => (m && id && m.id === id ? m.price : p);
+      const items = b.length && x0 != null && x1 != null && x1 !== x0 ? list.map((q) => ({ q, sl: level(q.slLine, q.sl), tp: level(q.tpLine, q.tp) })) : [];
+      const w = ts.width(), h = c.panes()[0]?.getHeight() ?? 0, dpr = window.devicePixelRatio || 1;
+      const key = items.length ? `${x0!.toFixed(1)}|${x1!.toFixed(2)}|${s.priceToCoordinate(b[b.length - 1].c)?.toFixed(1)}|${s.priceToCoordinate(b[b.length - 1].c * 1.01)?.toFixed(1)}|${w}|${h}|${dpr}|${b.length}|${items.map((i) => `${i.q.id}:${i.q.openT}:${i.q.entry}:${i.sl}:${i.tp}:${i.q.now}`).join(",")}` : "";
+      if (key === painted) return;
+      painted = key;
+      const W = Math.round(w * dpr), H = Math.round(h * dpr);
+      if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; cv.style.width = `${w}px`; cv.style.height = `${h}px`; }
+      const g = cv.getContext("2d"); if (!g) return;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+      if (!items.length) return;
+      const dx = x1! - x0!, lastX = x0! + (b.length - 1) * dx;
+      const font = Math.round(11 * scale);
+      g.font = `600 ${font}px 'Inter Variable', system-ui, sans-serif`; g.textBaseline = "middle";
+      const tag = (text: string, cx: number, cy: number, bg: string) => {
+        const tw = g.measureText(text).width, pw = tw + 12 * scale, ph = font + 8 * scale;
+        const x = Math.max(2, Math.min(w - pw - 2, cx - pw / 2)), y = Math.max(22 * scale, Math.min(h - ph - 2, cy - ph / 2));   // below the price legend
+        g.fillStyle = bg; g.beginPath(); g.roundRect(x, y, pw, ph, 4 * scale); g.fill();
+        g.fillStyle = "#000"; g.fillText(text, x + 6 * scale, y + ph / 2 + 0.5);
+      };
+      for (const { q, sl, tp } of items) {
+        const ey = s.priceToCoordinate(q.entry); if (ey == null) continue;
+        const start = q.openT != null && q.openT >= b[0].t ? x0! + indexOfTime(b, q.openT) * dx : 0;
+        const left = Math.max(0, start), right = w;
+        if (right - left < 2) continue;
+        const ty = tp != null ? s.priceToCoordinate(tp) : null, sy = sl != null ? s.priceToCoordinate(sl) : null;
+        if (ty != null) { g.fillStyle = ZONE.tp; g.fillRect(left, Math.min(ey, ty), right - left, Math.abs(ty - ey)); }
+        if (sy != null) { g.fillStyle = ZONE.sl; g.fillRect(left, Math.min(ey, sy), right - left, Math.abs(sy - ey)); }
+        // the stretch run so far: from the entry to the price now, up to the newest candle
+        const ny = q.now != null ? s.priceToCoordinate(q.now) : null, runRight = Math.min(right, Math.max(left, lastX));
+        const f = positionFigures(q.side, q.entry, sl, tp, q.now, q.pip);
+        if (ny != null && runRight - left > 1) { g.fillStyle = (f.result ?? 0) >= 0 ? ZONE.tpRun : ZONE.slRun; g.fillRect(left, Math.min(ey, ny), runRight - left, Math.abs(ny - ey)); }
+        const cx = (left + right) / 2, gap = font + 4 * scale;
+        if (ty != null && f.target != null) tag(`Target ${fmtPips(f.target)}`, cx, ty + (ty < ey ? gap : -gap), C.up);
+        if (sy != null && f.stop != null) tag(`Stop ${fmtPips(-f.stop)}`, cx, sy + (sy > ey ? -gap : gap), C.down);
+        const mid = [q.side === "buy" ? "Long" : "Short", f.result != null ? fmtPips(f.result) : "", f.ratio != null ? `R:R ${f.ratio.toFixed(2)}` : ""].filter(Boolean).join("   ");
+        tag(mid, cx, ey, f.result == null || f.result === 0 ? C.chrome : f.result > 0 ? C.up : C.down);
+      }
     };
     raf = requestAnimationFrame(place);
     const lines0 = priceLines.current, handles0 = handles.current;
@@ -296,6 +359,27 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tradesKey, barsKey]);
 
+  // room on the right for the position box of a young trade: it reaches into the empty space past the newest candle,
+  // as a drawn long or short position does. Only while the chart is at the newest candles, so it never pulls a chart
+  // that was scrolled back into history.
+  const offset = useRef(8);
+  const roomKey = positions.map((p) => `${p.id}:${p.openT}`).join(",");
+  useEffect(() => {
+    const c = chart.current; if (!c || !bars.length || range) return;
+    let need = 8;
+    for (const p of positions) {
+      if (p.openT == null || p.openT < bars[0].t) continue;
+      const since = bars.length - 1 - indexOfTime(bars, p.openT);
+      need = Math.max(need, Math.min(30, Math.ceil(26 - since)));
+    }
+    const ts = c.timeScale(), spacing = ts.options().barSpacing;
+    if (spacing > 0) need = Math.max(8, Math.min(need, Math.floor((ts.width() * 0.32) / spacing)));   // a third of the width at most: a phone keeps its candles
+    if (need === offset.current || Math.abs(ts.scrollPosition() - offset.current) > 1) return;
+    offset.current = need;
+    ts.applyOptions({ rightOffset: need });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roomKey, barsKey]);
+
   // price lines (the handles are positioned by the frame loop above)
   useEffect(() => {
     const s = candles.current; if (!s) return;
@@ -333,6 +417,7 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
   return (
     <div className="relative h-full min-h-[150px] w-full overflow-hidden">
       <div ref={box} className="absolute inset-0" />
+      <canvas ref={boxes} aria-hidden className="pointer-events-none absolute left-0 top-0 z-[1]" />
       <div ref={legend} aria-hidden className="pointer-events-none absolute left-3 top-2 z-[3] font-mono text-[11px] tabular text-muted" />
       {(scale === 1 ? lines : lines.filter((l) => l.draggable)).map((l) => {
         const price = moving && moving.id === l.id ? moving.price : l.price, active = moving?.id === l.id;

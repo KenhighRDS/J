@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { supabase, supabaseAnonKey, supabasePublishableKey, supabaseUrl } from "../supabase";
 import type { Bar } from "./types";
 import { tidy, type Drawing } from "./draw";
-import { isBusy, linkCode, toBars, type ClosedTrade, type Command, type PendingOrder, type Position, type SymbolInfo } from "./math";
+import { isBusy, linkCode, toBars, type ClosedTrade, type Command, type MarketList, type PendingOrder, type Position, type SymbolInfo } from "./math";
 
 export const TIMEFRAMES = ["M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1"] as const;
 export type Tf = (typeof TIMEFRAMES)[number];
@@ -43,7 +43,11 @@ export const api = {
     const r = await rpc<{ linked: boolean; pending: boolean; bars: number[][] }>("terminal_candles", { p_symbol: symbol, p_tf: tf, p_count: count });
     return { pending: r.pending, bars: toBars(r.bars ?? []) };
   },
-  marketWatch: () => rpc<string[]>("terminal_market_watch"),
+  /** Every symbol the broker offers, with MT5's folder for each. */
+  marketWatch: async (): Promise<MarketList> => {
+    const r = await rpc<{ s?: string[]; p?: string[] } | null>("terminal_market_list");
+    return { names: r?.s ?? [], folders: r?.p ?? [] };
+  },
   setWatch: (symbols: string[]) => rpc<null>("terminal_set_watch", { p_symbols: symbols }),
   saveSettings: (p: Partial<Settings>) => rpc<null>("terminal_save_settings", { p }),
   newKey: () => rpc<string>("terminal_new_key"),

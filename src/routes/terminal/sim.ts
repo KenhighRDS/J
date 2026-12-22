@@ -150,7 +150,12 @@ export function makeSim(mode: SimMode = "live"): TerminalApi {
     },
     candles: async (symbol, tf, count = 500) => { await pause(250); return { pending: false, bars: specOf(symbol) ? barsOf(symbol, tf).slice(-count).map((b) => ({ ...b })) : [] }; },
     // a broker lists far more than is watched: the pairs, metals and oil are there to try "Add all FX pairs, gold and oil"
-    marketWatch: async () => [...new Set([...SPECS.map((x) => x.s), ...FX_PAIRS, "XAGUSD", "USOIL", "UKOIL", "GER40", "BTCUSD"])],
+    marketWatch: async () => {
+      const names = [...new Set([...SPECS.map((x) => x.s), ...FX_PAIRS, "XAGUSD", "USOIL", "UKOIL", "GER40", "US500", "BTCUSD", "ETHUSD", "SOLUSD", "XRPUSD", "AAPL", "NVDA", "TSLA"])];
+      const folder = (s: string) => /^(XAU|XAG)/.test(s) ? "Metals" : /OIL/.test(s) ? "Energies" : /^(GER40|US500|US30|NAS100)/.test(s) ? "Indices"
+        : /^(BTC|ETH|SOL|XRP)/.test(s) ? "Crypto" : /^[A-Z]{6}(\.|$)/.test(s) ? (/^(EUR|GBP|AUD|NZD)USD|^USD(JPY|CHF|CAD)/.test(s) ? "Forex/Majors" : "Forex/Crosses") : "Stocks/US";
+      return { names, folders: names.map(folder) };
+    },
     setWatch: async (symbols) => { watch = symbols; return null; },
     saveSettings: async (p) => { Object.assign(settings, p); return null; },
     newKey: async () => { await pause(300); linked = true; return "jx_simulated0000000000000000000000000000000000000000"; },

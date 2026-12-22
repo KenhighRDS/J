@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { AmountSheet } from "./AmountSheet";
 import type { Profile } from "../lib/types";
@@ -16,6 +16,9 @@ const Icon = {
   settings: (a: boolean) => <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={a ? 2.2 : 1.8} strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>,
   admin: (a: boolean) => <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={a ? 2.2 : 1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z" /></svg>,
 };
+
+const SLIM_KEY = "j.sideSlim";
+const readSlim = () => { try { return localStorage.getItem(SLIM_KEY) === "1"; } catch { return false; } };
 
 /** Fixed full-height frame. Phones and tablets: the bottom menu is the last flex row, never position: fixed. Computers
  *  (1024 px and wider): the same buttons as a menu down the left side, and pages get the room a big screen has. */
@@ -43,25 +46,40 @@ export function Shell({ profile, reload, previewAsk, channels }: { profile: Prof
   ];
   const isOn = (t: (typeof tabs)[number], active: boolean) => active || t.also.some((p) => pathname === p || pathname.startsWith(`${p}/`));   // or a page that lives under this tab
   const account = new Set(["/settings", "/admin"]);   // on a computer these sit apart, at the bottom of the side menu
+  const [slim, setSlim] = useState(readSlim);           // the side menu folded to its icons, remembered on this browser
+  useEffect(() => { try { localStorage.setItem(SLIM_KEY, slim ? "1" : "0"); } catch { /* private window: not remembered */ } }, [slim]);
   const sideLink = (t: (typeof tabs)[number]) => (
-    <NavLink key={t.to} to={t.to} end={t.to === "/"}
-      className={({ isActive }) => `focus-ring flex h-11 items-center gap-3 rounded-[12px] px-3 text-[15px] transition-colors ${isOn(t, isActive) ? "bg-surface-2 text-text" : "text-muted hover:bg-surface hover:text-text"}`}>
-      {({ isActive }) => (<><span aria-hidden className="grid h-6 w-6 shrink-0 place-items-center [&>svg]:h-[22px] [&>svg]:w-[22px]">{t.icon(isOn(t, isActive))}</span>{t.label}</>)}
+    <NavLink key={t.to} to={t.to} end={t.to === "/"} title={slim ? t.label : undefined} aria-label={slim ? t.label : undefined}
+      className={({ isActive }) => `focus-ring flex h-11 items-center gap-3 rounded-[12px] text-[15px] transition-colors ${slim ? "justify-center px-0" : "px-3"} ${isOn(t, isActive) ? "bg-surface-2 text-text" : "text-muted hover:bg-surface hover:text-text"}`}>
+      {({ isActive }) => (<><span aria-hidden className="grid h-6 w-6 shrink-0 place-items-center [&>svg]:h-[22px] [&>svg]:w-[22px]">{t.icon(isOn(t, isActive))}</span>{slim ? null : t.label}</>)}
     </NavLink>
   );
   return (
     <div className="app-frame">
     <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-      <aside className="hidden w-60 shrink-0 flex-col border-r border-border px-3 pb-4 pt-5 lg:flex" aria-label="Main">
-        <div className="flex items-center gap-3 px-3 pb-6">
-          <Logo size={34} className="rounded-[10px]" />
-          <span className="min-w-0">
-            <span className="chrome block text-[17px] font-semibold leading-tight">J</span>
-            {profile.name && <span className="block truncate text-[13px] text-muted">{profile.name}</span>}
-          </span>
+      <aside className={`hidden shrink-0 flex-col border-r border-border pb-4 pt-5 transition-[width] duration-200 ease-out motion-reduce:transition-none lg:flex ${slim ? "w-[72px] px-2.5" : "w-60 px-3"}`} aria-label="Main">
+        <div className={`flex items-center gap-3 pb-6 ${slim ? "justify-center" : "px-3"}`}>
+          <Logo size={34} className="shrink-0 rounded-[10px]" />
+          {slim ? null : (
+            <span className="min-w-0">
+              <span className="chrome block text-[17px] font-semibold leading-tight">J</span>
+              {profile.name && <span className="block truncate text-[13px] text-muted">{profile.name}</span>}
+            </span>
+          )}
         </div>
         <nav className="flex flex-col gap-1" aria-label="Signals">{tabs.filter((t) => !account.has(t.to)).map(sideLink)}</nav>
-        <nav className="mt-auto flex flex-col gap-1 border-t border-border pt-3" aria-label="Account">{tabs.filter((t) => account.has(t.to)).map(sideLink)}</nav>
+        <nav className="mt-auto flex flex-col gap-1 border-t border-border pt-3" aria-label="Account">
+          {tabs.filter((t) => account.has(t.to)).map(sideLink)}
+          <button type="button" onClick={() => setSlim((v) => !v)} aria-label={slim ? "Expand the menu" : "Collapse the menu"} title={slim ? "Expand the menu" : "Collapse the menu"} aria-expanded={!slim}
+            className={`focus-ring mt-1 flex h-11 items-center gap-3 rounded-[12px] text-[15px] text-muted transition-colors hover:bg-surface hover:text-text ${slim ? "justify-center px-0" : "px-3"}`}>
+            <span aria-hidden className="grid h-6 w-6 shrink-0 place-items-center">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" /><path d="M9.5 4.5v15" />{slim ? <path d="M13.5 10l2 2-2 2" /> : <path d="M15.5 10l-2 2 2 2" />}
+              </svg>
+            </span>
+            {slim ? null : "Collapse"}
+          </button>
+        </nav>
       </aside>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="scroll-area">

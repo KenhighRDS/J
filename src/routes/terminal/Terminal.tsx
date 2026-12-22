@@ -5,12 +5,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Sheet } from "../../components/ui";
 import { api as liveApi, HISTORY_EA, TIMEFRAMES, usePolled, useTerminalState, type Notice, type TerminalApi, type Tf } from "../../lib/terminal/api";
 import { DRAW_COLORS, type Drawing, type Tool } from "../../lib/terminal/draw";
-import { closedPips, fmtPips, fmtPrice, isBusy, levelProblem, pipsFor, presetSymbols, snapPrice, versionAtLeast, type ClosedTrade, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
+import { closedPips, findSymbols, fmtPips, fmtPrice, isBusy, levelProblem, pipsFor, pipSizeOf, presetSymbols, snapPrice, symbolGroups, versionAtLeast, type ClosedTrade, type MarketList, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
 import { PANELS_CHANNEL, readHit, readPanelMsg, type PanelMsg } from "../../lib/terminal/panels";
 import { scanPatterns } from "../../lib/terminal/patterns";
 import { AlertsPanel } from "./Alerts";
 import { ChartCell, type Cell } from "./Cell";
-import { INDICATORS, type ChartFocus, type ChartLine, type ChartTrade, type IndicatorKey } from "./Chart";
+import { INDICATORS, type ChartFocus, type ChartLine, type ChartPosition, type ChartTrade, type IndicatorKey } from "./Chart";
 import { Activity, Orders, Positions } from "./Dock";
 import { DrawTools } from "./Draw";
 import { History } from "./History";
@@ -121,27 +121,45 @@ function Watchlist({ symbols, watch, current, hits, canEdit, onPick, onRemove, o
 }
 
 function SymbolPicker({ open, onClose, api, watch, onToggle, onSet }: { open: boolean; onClose: () => void; api: TerminalApi; watch: string[]; onToggle: (s: string) => void; onSet: (list: string[]) => void }) {
-  const [all, setAll] = useState<string[] | null>(null);
+  const [all, setAll] = useState<MarketList | null>(null);
   const [q, setQ] = useState("");
-  useEffect(() => { if (open) { setQ(""); api.marketWatch().then(setAll).catch(() => setAll([])); } }, [open, api]);
-  const list = (all ?? []).filter((s) => s.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 80);
+  const [group, setGroup] = useState("");
+  useEffect(() => { if (open) { setQ(""); api.marketWatch().then(setAll).catch(() => setAll({ names: [], folders: [] })); } }, [open, api]);
+  const groups = useMemo(() => (all ? symbolGroups(all) : []), [all]);
+  const found = useMemo(() => (all ? findSymbols(all, q, group) : []), [all, q, group]);
+  const SHOW = 200;
+  const list = found.slice(0, SHOW);
   // the 28 currency pairs, gold, silver and oil, under the names this broker gives them
-  const preset = useMemo(() => presetSymbols(all ?? []).filter((s) => !watch.includes(s)), [all, watch]);
+  const preset = useMemo(() => presetSymbols(all?.names ?? []).filter((s) => !watch.includes(s)), [all, watch]);
   const room = Math.max(0, 80 - watch.length);
+  const chip = (key: string, label: string, n: number) => (
+    <button key={key || "all"} type="button" onClick={() => setGroup(key)} aria-pressed={group === key}
+      className={`focus-ring inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] ${group === key ? "bg-text text-black" : "bg-surface-2 text-muted hover:text-text"}`}>
+      {label}<span className={group === key ? "text-black/60" : "text-muted"}>{n}</span></button>
+  );
   return (
     <Sheet open={open} onClose={onClose} title="Symbols in your MT5">
-      <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search" aria-label="Search symbols" className="focus-ring h-11 w-full rounded-[12px] border border-border bg-surface-2 px-3 text-[15px] outline-none" />
-      {preset.length && room > 0 ? (
+      {all && all.names.length ? <p className="-mt-1 mb-2 text-[13px] text-muted">Everything your broker offers: {all.names.length} symbols.{groups.length ? "" : " To sort them into MT5's folders (Forex, Crypto…) and list past 2000, download the EA again under Settings and put it back on the chart."}</p> : null}
+      <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search, e.g. BTC or Crypto" aria-label="Search symbols" className="focus-ring h-11 w-full rounded-[12px] border border-border bg-surface-2 px-3 text-[15px] outline-none" />
+      {groups.length > 1 ? (
+        <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none]" role="group" aria-label="MT5 folders">
+          {chip("", "All", all?.names.length ?? 0)}
+          {groups.map((g) => chip(g.name, g.name, g.count))}
+        </div>
+      ) : null}
+      {preset.length && room > 0 && !group && !q ? (
         <button type="button" onClick={() => onSet([...watch, ...preset.slice(0, room)])} className="focus-ring mt-2 flex w-full items-center justify-between gap-3 rounded-[12px] border border-border px-3 py-2.5 text-left hover:bg-surface-2">
           <span className="text-[14px] text-text">Add all FX pairs, gold and oil</span><span className="shrink-0 text-[13px] text-muted">{Math.min(preset.length, room)} symbols</span>
         </button>
       ) : null}
       <ul className="mt-2 max-h-[40vh] overflow-y-auto">
-        {all == null ? <li className="py-4 text-[14px] text-muted">Loading…</li> : list.length === 0 ? <li className="py-4 text-[14px] text-muted">{all.length ? "No symbol matches." : "MT5 has not sent its symbols yet. Symbols shown in MT5's Market Watch appear here."}</li> : null}
-        {list.map((s) => { const on = watch.includes(s); return (
-          <li key={s}><button type="button" onClick={() => onToggle(s)} aria-pressed={on} className="focus-ring flex w-full items-center justify-between rounded-[10px] px-2 py-2.5 text-left hover:bg-surface-2">
-            <span className="text-[15px]">{s}</span><span className={`text-[13px] ${on ? "text-buy" : "text-muted"}`}>{on ? "On the watchlist" : "Add"}</span></button></li>
+        {all == null ? <li className="py-4 text-[14px] text-muted">Loading…</li> : list.length === 0 ? <li className="py-4 text-[14px] text-muted">{all.names.length ? "No symbol matches." : "MT5 has not sent its symbols yet. Symbols shown in MT5's Market Watch appear here."}</li> : null}
+        {list.map(({ s, folder }) => { const on = watch.includes(s); return (
+          <li key={s}><button type="button" onClick={() => onToggle(s)} aria-pressed={on} className="focus-ring flex w-full items-center justify-between gap-3 rounded-[10px] px-2 py-2.5 text-left hover:bg-surface-2">
+            <span className="min-w-0"><span className="block truncate text-[15px]">{s}</span>{folder ? <span className="block truncate text-[12px] text-muted">{folder}</span> : null}</span>
+            <span className={`shrink-0 text-[13px] ${on ? "text-buy" : "text-muted"}`}>{on ? "On the watchlist" : "Add"}</span></button></li>
         ); })}
+        {found.length > SHOW ? <li className="px-2 py-3 text-[13px] text-muted">Showing {SHOW} of {found.length}. Search or pick a folder to narrow it down.</li> : null}
       </ul>
     </Sheet>
   );
@@ -415,6 +433,15 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
     return out;
   }), [cells, count, positions, history, histMarks, focus?.deal]);
 
+  // every open trade, whether J, MT5 or another EA opened it, drawn as a long or short position box
+  const cellPositions = useMemo<ChartPosition[][]>(() => cells.slice(0, count).map((cell) => {
+    const s = cell.symbol, q = symbols.find((x) => x.s === s), pip = pipSizeOf(q ?? (s ? { s, digits: null } : undefined));
+    return s ? positions.filter((p) => p.symbol === s).map((p) => ({
+      id: `p${p.ticket}`, side: p.side, openT: p.opened_at, entry: p.price_open, sl: p.sl, tp: p.tp, pip,
+      now: p.price_current ?? (p.side === "buy" ? q?.bid : q?.ask) ?? null, slLine: `pos:${p.ticket}:sl`, tpLine: `pos:${p.ticket}:tp`,
+    })) : [];
+  }), [cells, count, positions, symbols]);
+
   const onMove = (s: string | null) => (id: string, price: number) => {
     const [kind, ref, part] = id.split(":"), p = snapPrice(price, symbols.find((x) => x.s === s));
     if (kind === "draft") { setDraft((d) => ({ ...d, [ref === "price" ? "price" : ref]: p })); return; }
@@ -618,7 +645,7 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
                   return (
                     <ChartCell key={i} api={api} cell={cell} linked={linked} sym={q} tail={tailFor(cell, i)} indicators={indicators} lines={cellLines[i] ?? []} onMove={onMove(cell.symbol)}
                       pattern={shown && shown.symbol === cell.symbol && shown.tf === cell.tf ? shown.pattern : null} onPatternClose={closeShape}
-                      focus={focus && focus.symbol === cell.symbol && (focus.tf == null || focus.tf === cell.tf) ? focus : null} trades={cellTrades[i] ?? []}
+                      focus={focus && focus.symbol === cell.symbol && (focus.tf == null || focus.tf === cell.tf) ? focus : null} trades={cellTrades[i] ?? []} positions={cellPositions[i] ?? []}
                       drawings={cell.symbol ? drawn[cell.symbol] ?? [] : []} onDraw={(next) => onDraw(cell.symbol, next)} tool={tool} color={color} onToolDone={() => setTool("none")}
                       active={i === active} multi={count > 1} onActivate={() => activate(i)} emptyText={emptyText} sharing={shareIdx === i} onShareClose={() => setShareIdx(null)} />
                   );

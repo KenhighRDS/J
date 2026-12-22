@@ -26,7 +26,7 @@
 
 #include <Trade/Trade.mqh>
 
-#define JT_VERSION "1.12"
+#define JT_VERSION "1.13"
 #define JT_HIST_BATCH 40                   // closed trades sent to J per call
 #define JT_HIST_DAYS  365                  // how far back the first upload of the trade history goes
 
@@ -626,22 +626,41 @@ string SpecsJson()
    return out + "]";
   }
 
-string MarketWatchJson()
+// MT5's folder of a symbol, as Market Watch's Symbols window shows it: "Forex\Majors\EURUSD" -> "Forex/Majors"
+string SymbolFolder(string name)
+  {
+   string path = SymbolInfoString(name, SYMBOL_PATH);
+   StringReplace(path, "\\", "/");
+   int cut = -1;
+   for(int i = StringLen(path) - 1; i >= 0; i--) if(StringGetCharacter(path, i) == '/') { cut = i; break; }
+   return cut > 0 ? StringSubstr(path, 0, cut) : "";
+  }
+
+string MarketWatchJson(string &folders)
   {
    // every symbol the broker offers, the ones shown in Market Watch first: J lists them all, and a symbol J asks
-   // for is switched on in Market Watch then (SymbolSelect in the watch list and candle code)
+   // for is switched on in Market Watch then (SymbolSelect in the watch list and candle code). From 1.13 the whole
+   // list (it stopped at 2000 before, which cut off crypto and more on brokers with many stocks), and beside it,
+   // in the same order, each symbol's folder (Forex, Crypto, Indices...) so J can group them as MT5 does.
    string out = "[";
+   folders = "[";
    int k = 0;
    int shown = SymbolsTotal(true);
-   for(int i = 0; i < shown && k < 2000; i++) { if(k++ > 0) out += ","; out += JtStr(SymbolName(i, true)); }
+   for(int i = 0; i < shown && k < 20000; i++)
+     {
+      string name = SymbolName(i, true);
+      if(k++ > 0) { out += ","; folders += ","; }
+      out += JtStr(name); folders += JtStr(SymbolFolder(name));
+     }
    int all = SymbolsTotal(false);
-   for(int i = 0; i < all && k < 2000; i++)
+   for(int i = 0; i < all && k < 20000; i++)
      {
       string name = SymbolName(i, false);
       if(SymbolInfoInteger(name, SYMBOL_SELECT) != 0) continue;       // already in the first part
-      if(k++ > 0) out += ",";
-      out += JtStr(name);
+      if(k++ > 0) { out += ","; folders += ","; }
+      out += JtStr(name); folders += JtStr(SymbolFolder(name));
      }
+   folders += "]";
    return out + "]";
   }
 
@@ -820,7 +839,7 @@ void Sync()
    string p = "{\"v\":" + JtStr(JT_VERSION) + ",\"acct\":" + AccountJson() + ",\"pos\":" + PositionsJson() + ",\"ord\":" + OrdersJson();
    if((g_watching || g_quotesAlways) && ArraySize(g_watch) > 0) p += ",\"q\":" + QuotesJson();
    if(sendSpecs && ArraySize(g_watch) > 0)  p += ",\"sym\":" + SpecsJson();
-   if(sendMw)                               p += ",\"mw\":" + MarketWatchJson();
+   if(sendMw)                               { string folders; p += ",\"mw\":" + MarketWatchJson(folders); p += ",\"mwp\":" + folders; }
    if(ArraySize(g_focusSym) > 0 || ArraySize(g_reqSym) > 0) p += ",\"bars\":" + AllBarsJson(heavy);
    bool histMore = false;
    long histUpTo = 0;

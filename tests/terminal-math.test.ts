@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { barTimeOf, closeReason, closedPips, fmtBrokerTime, focusRange, historyTotals, indexOfTime, timeOfIndex, versionAtLeast, type ClosedTrade } from "../src/lib/terminal/math.ts";
+import { barTimeOf, closeReason, closedPips, findSymbols, positionFigures, symbolGroups, type MarketList, fmtBrokerTime, focusRange, historyTotals, indexOfTime, timeOfIndex, versionAtLeast, type ClosedTrade } from "../src/lib/terminal/math.ts";
 import { FX_PAIRS, LINK_CODE_MAX, entryProblem, fmtPips, linkCode, levelProblem, lotsForRisk, mergeTail, pipsFor, presetSymbols, moneyFor, rMultiple, snapLots, snapPrice, statusView, toBars, type Command, type SymbolInfo } from "../src/lib/terminal/math.ts";
 import { accessLine, hasForex, homeFor } from "../src/lib/channels.ts";
 
@@ -227,3 +227,22 @@ test("the FX, gold and oil preset follows the broker's own names", () => {
     assert.equal(focusRange([], 1, 2), null);
   });
 }
+
+test("symbol picker: MT5's folders group the broker's list, and search finds names first", () => {
+  const list: MarketList = { names: ["EURUSD", "BTCUSD", "ETHUSD", "AAPL", "XBTEUR"], folders: ["Forex/Majors", "Crypto", "Crypto", "Stocks/US", ""] };
+  assert.deepEqual(symbolGroups(list), [{ name: "Crypto", count: 2 }, { name: "Forex", count: 1 }, { name: "Stocks", count: 1 }]);
+  assert.deepEqual(findSymbols(list, "", "Crypto").map((x) => x.s), ["BTCUSD", "ETHUSD"]);
+  assert.deepEqual(findSymbols(list, "crypto", "").map((x) => x.s), ["BTCUSD", "ETHUSD"], "a folder name finds its symbols");
+  assert.deepEqual(findSymbols(list, "eur", "").map((x) => x.s), ["EURUSD", "XBTEUR"], "names that start with the search come first");
+  assert.deepEqual(symbolGroups({ names: ["EURUSD"], folders: [] }), [], "an older EA sends no folders: no groups");
+});
+
+test("position box: target, stop and result in pips, and reward over risk", () => {
+  const long = positionFigures("buy", 1.1, 1.098, 1.105, 1.1012, 0.0001);
+  assert.deepEqual(long, { target: 50, stop: 20, result: 12, ratio: long.ratio });
+  assert.ok(Math.abs((long.ratio ?? 0) - 2.5) < 1e-9);
+  const short = positionFigures("sell", 2400, 2410, 2380, 2404, 0.1);
+  assert.equal(short.target, 200); assert.equal(short.stop, 100); assert.equal(short.result, -40); assert.ok(Math.abs((short.ratio ?? 0) - 2) < 1e-9);
+  const locked = positionFigures("buy", 1.1, 1.101, null, null, 0.0001);
+  assert.deepEqual(locked, { target: null, stop: -10, result: null, ratio: null }, "a stop moved into profit is no risk: no ratio");
+});

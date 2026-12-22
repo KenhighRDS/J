@@ -293,3 +293,50 @@ export function focusRange(bars: readonly Bar[], from: number, to: number): { fr
   const span = Math.max(b - a, 12), pad = Math.max(10, span * 0.4);
   return { from: a - pad, to: last - b <= Math.max(60, span) ? last + 8 : b + pad };
 }
+
+/** The symbols MT5 offers, with the folder each sits in there ("Forex/Majors", "Crypto"). Folders come from EA 1.13;
+ *  an older EA sends names only and every symbol is ungrouped. */
+export interface MarketList { names: string[]; folders: string[] }
+export interface SymbolGroup { name: string; count: number }
+
+/** The top folder of a symbol ("Forex/Majors" -> "Forex"), or "" when MT5 gave none. */
+export const topFolder = (folder: string | undefined) => (folder ?? "").split("/")[0].trim();
+
+/** MT5's top folders with how many symbols each holds, biggest first (ties by name). Empty when no folders are known. */
+export function symbolGroups(list: MarketList): SymbolGroup[] {
+  const count = new Map<string, number>();
+  list.names.forEach((_, i) => { const g = topFolder(list.folders[i]); if (g) count.set(g, (count.get(g) ?? 0) + 1); });
+  return [...count].map(([name, n]) => ({ name, count: n })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+/** The symbols to list for a search and a group ("" = every group): a match on the name or the folder, names that start
+ *  with the search first. Each comes with its folder. */
+export function findSymbols(list: MarketList, query: string, group: string): { s: string; folder: string }[] {
+  const q = query.trim().toLowerCase();
+  const out: { s: string; folder: string; rank: number }[] = [];
+  list.names.forEach((s, i) => {
+    const folder = list.folders[i] ?? "";
+    if (group && topFolder(folder) !== group) return;
+    const name = s.toLowerCase();
+    if (q && !name.includes(q) && !folder.toLowerCase().includes(q)) return;
+    out.push({ s, folder, rank: !q ? 0 : name.startsWith(q) ? 0 : name.includes(q) ? 1 : 2 });
+  });
+  return out.sort((a, b) => a.rank - b.rank).map(({ s, folder }) => ({ s, folder }));
+}
+
+/** The size of one pip for a symbol, in price (0.0001 on most pairs, 0.01 on yen pairs, 0.10 on gold...). */
+export const pipSizeOf = (sym: Pick<SymbolInfo, "s" | "digits"> | undefined) => (sym ? guessPipSize(sym.s, sym.digits ?? 5) : 0);
+
+/** What the long or short position box of an open trade says, in pips only: how far the target and the stop are from
+ *  the entry, where the trade stands now, and reward over risk. A level on the wrong side of the entry (a stop already
+ *  moved past it into profit) counts as no risk: the ratio is then left out. */
+export function positionFigures(side: "buy" | "sell", entry: number, sl: number | null, tp: number | null, now: number | null, pip: number) {
+  const dir = side === "buy" ? 1 : -1;
+  const p = (d: number) => (pip > 0 ? Math.round((d / pip) * 10) / 10 : null);
+  return {
+    target: tp == null ? null : p((tp - entry) * dir),
+    stop: sl == null ? null : p((entry - sl) * dir),
+    result: now == null ? null : p((now - entry) * dir),
+    ratio: rMultiple(side, entry, sl, tp),
+  };
+}
