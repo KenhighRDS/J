@@ -14,8 +14,8 @@ import json
 import numpy as np
 import pandas as pd
 
-from .report import SPLIT, VIDEO_END, stats
-from .sim import STRATEGIES, load
+from .report import SPLIT, VIDEO_END, run, stats
+from .sim import STRATEGIES
 
 GRIDS = {
     "atr_breakout": {"mult": [2.0, 2.25, 2.5, 2.75, 3.0], "atr_n": [100, 150, 200, 300], "strong": [0.2, 0.25, 0.33], "tp": [0.02, 0.035, 0.05]},
@@ -33,13 +33,11 @@ def _cut(trades, a: str | None, b: str | None):
 
 
 def grid(name: str, mode: str) -> list[dict]:
-    sym, fn = STRATEGIES[name]
-    B = load(sym)
     keys = list(GRIDS[name])
     rows = []
     for vals in itertools.product(*(GRIDS[name][k] for k in keys)):
         kw = dict(zip(keys, vals))
-        tr = fn(B, mode=mode, **kw).trades
+        tr = run(name, mode, **kw)[0]
         a, b = stats(_cut(tr, "2016-01-01", SPLIT)), stats(_cut(tr, SPLIT, VIDEO_END))
         rows.append({**kw, "tune_pf": a.get("pf"), "tune_r": a.get("total_r"), "tune_n": a.get("trades"),
                      "look_pf": b.get("pf"), "look_r": b.get("total_r"), "look_n": b.get("trades")})
@@ -49,10 +47,10 @@ def grid(name: str, mode: str) -> list[dict]:
 def monthly(mode: str, settings: dict[str, dict] | None = None) -> pd.DataFrame:
     """R per calendar month for each strategy, 2016 to Sep 2026."""
     cols = {}
-    for name, (sym, fn) in STRATEGIES.items():
-        tr = _cut(fn(load(sym), mode=mode, **(settings or {}).get(name, {})).trades, "2016-01-01", VIDEO_END)
+    for name in STRATEGIES:
+        tr = _cut(run(name, mode, **(settings or {}).get(name, {}))[0], "2016-01-01", VIDEO_END)
         s = pd.Series([t.r for t in tr], index=pd.to_datetime([t.t_out for t in tr], unit="s", utc=True))
-        cols[name] = s.groupby(s.index.to_period("M")).sum()
+        cols[name] = s.groupby(s.index.tz_localize(None).to_period("M")).sum()
     return pd.DataFrame(cols).fillna(0.0)
 
 
@@ -71,7 +69,7 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("what", choices=("grid", "mix"))
     ap.add_argument("name", nargs="?")
-    ap.add_argument("--mode", default="worst")
+    ap.add_argument("--mode", default="minutes")
     a = ap.parse_args(argv)
     if a.what == "grid":
         for r in grid(a.name, a.mode):
