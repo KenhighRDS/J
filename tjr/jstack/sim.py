@@ -25,7 +25,18 @@ COSTS = {
     "XAUUSD": {"comm": 0.00004, "slip": 0.00002},
     "USDJPY": {"comm": 0.00007, "slip": 0.00002},
     "USA500IDXUSD": {"comm": 0.00002, "slip": 0.00002},
+    "XAGUSD": {"comm": 0.00005, "slip": 0.00003},
+    **{fx: {"comm": 0.00007, "slip": 0.00002} for fx in ("EURUSD", "GBPUSD", "GBPJPY", "AUDUSD", "USDCAD")},
+    **{ix: {"comm": 0.00002, "slip": 0.00002} for ix in ("USA30IDXUSD", "USATECHIDXUSD", "DEUIDXEUR")},
+    "LIGHTCMDUSD": {"comm": 0.00004, "slip": 0.00003},
+    # Bybit perpetuals: 0.055% taker fee each way (a stop entry and a stop exit both take)
+    **{c: {"comm": 0.0011, "slip": 0.0002} for c in ("BTCUSD", "ETHUSD")},
 }
+
+
+# Traded on Bybit perpetuals, whose spread is a tick: the mid price is used and the cost is the fee in COSTS
+# (Dukascopy's own crypto spread is 50-150 times wider and would count the cost twice).
+MID_ONLY = {"BTCUSD", "ETHUSD"}
 
 
 @dataclass
@@ -65,6 +76,8 @@ def load(symbol: str, tf: str = "h1", start: str | None = None, end: str | None 
     if end:
         keep &= t < pd.Timestamp(end, tz="UTC").timestamp()
     t, bid, ask = t[keep], bid[keep], ask[keep]
+    if symbol in MID_ONLY:
+        bid = ask = (bid + ask) / 2
     if tf == "m1":
         return Bars(symbol, t, *bid.T, *ask.T, 60)
     hour = t // 3600

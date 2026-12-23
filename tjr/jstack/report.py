@@ -70,16 +70,34 @@ def split(trades: list[Trade], at: str) -> tuple[list[Trade], list[Trade]]:
     return [t for t in trades if t.t_in < cut], [t for t in trades if t.t_in >= cut]
 
 
-def run(name: str, mode: str = "worst", minutes: bool = False, **kw) -> tuple[list[Trade], dict]:
+def run(name: str, mode: str = "worst", symbol: str | None = None, **kw) -> tuple[list[Trade], dict]:
     """The strategy's trades from 2016 on (the months before only warm the indicators up). mode "minutes": found on
-    hour bars, then every trade an hour could not decide (and every trailing one) replayed on minute bars."""
+    hour bars, then every trade an hour could not decide (and every trailing one) replayed on minute bars.
+    symbol: run it on another market than the one it was made for."""
     sym, fn = STRATEGIES[name]
+    sym = symbol or sym
     r = fn(load(sym), mode="worst" if mode == "minutes" else mode, **kw)
     info = {}
     if mode == "minutes":
         r, info = settle(r, load(sym, "m1"))
     start = pd.Timestamp("2016-01-01", tz="UTC").timestamp()
     return [t for t in r.trades if t.t_in >= start], info
+
+
+def daily_move(symbol: str, start: str = "2016-01-01", end: str = SPLIT) -> float:
+    """Median day's high-to-low as a share of the price, over [start, end) (the tuning years only by default)."""
+    B = load(symbol, start=start, end=end)
+    d = pd.DataFrame({"h": B.bh, "l": B.bl, "c": B.bc}, index=pd.to_datetime(B.t, unit="s", utc=True))
+    day = d.resample("1D").agg({"h": "max", "l": "min", "c": "last"}).dropna()
+    return float(((day.h - day.l) / day.c).median())
+
+
+def donchian_scaled(symbol: str, mode: str = "minutes") -> tuple[list[Trade], dict, float]:
+    """Donchian on `symbol` with stop, target and trail stretched by its daily move relative to gold's (2016-2021)."""
+    k = daily_move(symbol) / daily_move("XAUUSD")
+    kw = {"sl": 0.005 * k, "tp": 0.01 * k, "trail_start": 0.005 * k, "trail_dist": 0.001 * k}
+    tr, info = run("donchian", mode, symbol=symbol, **kw)
+    return tr, info, k
 
 
 def summary(name: str, mode: str = "worst", risk_pct: float = 0.5, **kw) -> dict:

@@ -20,7 +20,10 @@ import pandas as pd
 import requests
 
 ROOT = Path(__file__).resolve().parents[1] / "data" / "dukascopy"
-NAMES = {"XAUUSD": "XAU/USD", "USDJPY": "USD/JPY", "USA500IDXUSD": "USA500.IDX/USD"}
+NAMES = {"XAUUSD": "XAU/USD", "USDJPY": "USD/JPY", "USA500IDXUSD": "USA500.IDX/USD", "XAGUSD": "XAG/USD",
+         "EURUSD": "EUR/USD", "GBPUSD": "GBP/USD", "GBPJPY": "GBP/JPY", "AUDUSD": "AUD/USD", "USDCAD": "USD/CAD",
+         "USA30IDXUSD": "USA30.IDX/USD", "USATECHIDXUSD": "USATECH.IDX/USD", "DEUIDXEUR": "DEU.IDX/EUR",
+         "LIGHTCMDUSD": "LIGHT.CMD/USD", "BTCUSD": "BTC/USD", "ETHUSD": "ETH/USD"}
 URL = "https://freeserv.dukascopy.com/2.0/"
 CHUNK = 20000
 
