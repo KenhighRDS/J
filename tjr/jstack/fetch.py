@@ -43,7 +43,8 @@ def _get(params: dict[str, str], tries: int = 30) -> str:
 
 def _piece(symbol: str, side: str, from_ms: int) -> np.ndarray:
     """Up to CHUNK minute candles from `from_ms` on: rows [t seconds, open, high, low, close]."""
-    q = {"path": "chart/json3", "instrument": NAMES[symbol], "offer_side": side, "interval": "1MIN", "splits": "true",
+    # the service wants B or A; any other value (BID, ASK) silently gets the bid
+    q = {"path": "chart/json3", "instrument": NAMES[symbol], "offer_side": {"BID": "B", "ASK": "A"}[side], "interval": "1MIN", "splits": "true",
          "stocks": "true", "limit": str(CHUNK), "time_direction": "N", "timestamp": str(from_ms), "jsonp": "_cb"}
     text = _get(q)
     rows = json.loads(text[text.index("(") + 1: text.rindex(")")]) if "(" in text else []
@@ -82,6 +83,9 @@ def build(symbol: str) -> None:
         side[s] = a
     t, ib, ia = np.intersect1d(side["BID"][:, 0], side["ASK"][:, 0], return_indices=True)
     bid, ask = side["BID"][ib, 1:], side["ASK"][ia, 1:]
+    spread = np.median(ask[:, 3] - bid[:, 3])
+    if not spread > 0:
+        raise RuntimeError(f"{symbol}: median spread {spread}: the ask side is not the ask; delete raw/{symbol}/ASK and fetch again")
     month = pd.to_datetime(t, unit="s", utc=True).strftime("%Y-%m").to_numpy()
     out = ROOT / "m1" / symbol
     out.mkdir(parents=True, exist_ok=True)

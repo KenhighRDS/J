@@ -114,3 +114,24 @@ def test_hour_bars_are_built_from_minutes(tmp_path, monkeypatch):
     assert list(H.t) == [t0, t0 + 3600]
     assert (H.bo[0], H.bh[0], H.bl[0], H.bc[0]) == (100, 160, 99, 159.5)
     assert H.ao[1] == 160.3
+
+
+def test_fetch_asks_for_the_right_side(monkeypatch):
+    from jstack import fetch
+    seen = []
+    monkeypatch.setattr(fetch, "_get", lambda q: seen.append(q["offer_side"]) or "_cb([])")
+    fetch._piece("XAUUSD", "BID", 0)
+    fetch._piece("XAUUSD", "ASK", 0)
+    assert seen == ["B", "A"]
+
+
+def test_build_refuses_an_ask_equal_to_the_bid(tmp_path, monkeypatch):
+    import pytest
+    from jstack import fetch
+    monkeypatch.setattr(fetch, "ROOT", tmp_path)
+    a = np.column_stack([60.0 * np.arange(5), np.full((5, 4), 100.0)])
+    for side in ("BID", "ASK"):
+        (tmp_path / "raw" / "XAUUSD" / side).mkdir(parents=True)
+        np.save(tmp_path / "raw" / "XAUUSD" / side / "0.npy", a)
+    with pytest.raises(RuntimeError, match="spread"):
+        fetch.build("XAUUSD")
