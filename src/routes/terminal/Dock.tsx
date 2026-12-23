@@ -1,7 +1,8 @@
 // Under the chart: open trades, pending orders, and the record of what was sent and what MT5 did.
 import { useEffect, useState } from "react";
-import { fmtPips, fmtPrice, isBusy, pipsFor, statusView, type Command, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
+import { fmtMove, fmtPrice, isBusy, moveFor, statusView, type Command, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
 import type { TerminalEvent } from "../../lib/terminal/api";
+import { useUnit } from "./unit";
 
 const th = "whitespace-nowrap px-3 py-2 text-left text-[12px] font-normal text-muted";
 const td = "whitespace-nowrap px-3 py-2 font-mono text-[13px] tabular";
@@ -36,14 +37,15 @@ export function Positions({ positions, symbols, commands, canAct, onPick, onModi
   onPick: (symbol: string) => void; onModify: (p: Position, sl: number | null, tp: number | null) => void; onClose: (p: Position, lots: number | null) => void;
 }) {
   const [part, setPart] = useState<{ ticket: number; lots: string } | null>(null);
+  const unit = useUnit();
   if (!positions.length) return <p className="px-4 py-6 text-[14px] text-muted">No open trades on this account.</p>;
-  // results in pips, from the open price to the price now: the page never shows money
-  const pipsOf = (p: Position) => (p.price_current == null ? null : pipsFor(symbols.find((s) => s.s === p.symbol), p.side === "buy" ? p.price_current - p.price_open : p.price_open - p.price_current));
+  // results in pips (MT5) or percent of the open price (Bybit), from the open price to the price now: the page never shows money
+  const pipsOf = (p: Position) => (p.price_current == null ? null : moveFor(unit, symbols.find((s) => s.s === p.symbol), p.price_open, p.side === "buy" ? p.price_current - p.price_open : p.price_open - p.price_current));
   const total = positions.reduce((a, p) => a + (pipsOf(p) ?? 0), 0);
   return (
     <div className="relative overflow-x-auto">
       <table className="w-full border-collapse">
-        <thead><tr className="border-b border-border"><th className={th}>Symbol</th><th className={th}>Side</th><th className={th}>Lots</th><th className={th}>Open</th><th className={th}>Stop</th><th className={th}>Target</th><th className={th}>Price</th><th className={`${th} text-right`}>Result</th><th className={th}><span className="sr-only">Actions</span></th></tr></thead>
+        <thead><tr className="border-b border-border"><th className={th}>Symbol</th><th className={th}>Side</th><th className={th}>{unit === "pct" ? "Size" : "Lots"}</th><th className={th}>Open</th><th className={th}>Stop</th><th className={th}>Target</th><th className={th}>Price</th><th className={`${th} text-right`}>Result</th><th className={th}><span className="sr-only">Actions</span></th></tr></thead>
         <tbody>
           {positions.map((p) => {
             const d = symbols.find((s) => s.s === p.symbol)?.digits ?? 5, busy = commands.some((c) => c.ticket === p.ticket && isBusy(c)), pl = pipsOf(p);
@@ -56,7 +58,7 @@ export function Positions({ positions, symbols, commands, canAct, onPick, onModi
                 <td className="px-3 py-1.5"><LevelCell value={p.sl} digits={d} label={`Stop of ${p.symbol} #${p.ticket}`} disabled={!canAct || busy} onSave={(v) => onModify(p, v, p.tp)} /></td>
                 <td className="px-3 py-1.5"><LevelCell value={p.tp} digits={d} label={`Target of ${p.symbol} #${p.ticket}`} disabled={!canAct || busy} onSave={(v) => onModify(p, p.sl, v)} /></td>
                 <td className={td}>{fmtPrice(p.price_current, d)}</td>
-                <td className={`${td} whitespace-nowrap text-right ${pl == null ? "text-muted" : pl >= 0 ? "text-buy" : "text-sell"}`}>{pl == null ? "–" : fmtPips(pl)}</td>
+                <td className={`${td} whitespace-nowrap text-right ${pl == null ? "text-muted" : pl >= 0 ? "text-buy" : "text-sell"}`}>{pl == null ? "–" : fmtMove(unit, pl)}</td>
                 <td className="px-3 py-1.5">
                   <div className="flex items-center justify-end gap-1.5">
                     {busy ? <span className="text-[12px] text-muted">Sending…</span> : part?.ticket === p.ticket ? (
@@ -77,7 +79,7 @@ export function Positions({ positions, symbols, commands, canAct, onPick, onModi
             );
           })}
         </tbody>
-        {positions.length > 1 ? <tfoot><tr><td colSpan={7} className="px-3 py-2 text-[12px] text-muted">{positions.length} open trades</td><td className={`${td} whitespace-nowrap text-right ${total >= 0 ? "text-buy" : "text-sell"}`}>{fmtPips(Math.round(total * 10) / 10)}</td><td /></tr></tfoot> : null}
+        {positions.length > 1 ? <tfoot><tr><td colSpan={7} className="px-3 py-2 text-[12px] text-muted">{positions.length} open trades</td><td className={`${td} whitespace-nowrap text-right ${total >= 0 ? "text-buy" : "text-sell"}`}>{unit === "pct" ? "" : fmtMove(unit, Math.round(total * 10) / 10)}</td><td /></tr></tfoot> : null}
       </table>
     </div>
   );
@@ -88,11 +90,12 @@ export function Orders({ orders, symbols, commands, canAct, onPick, onModify, on
   orders: PendingOrder[]; symbols: SymbolInfo[]; commands: Command[]; canAct: boolean; onPick: (symbol: string) => void;
   onModify: (o: PendingOrder, sl: number | null, tp: number | null, price: number | null) => void; onCancel: (o: PendingOrder) => void;
 }) {
+  const unit = useUnit();
   if (!orders.length) return <p className="px-4 py-6 text-[14px] text-muted">No orders waiting. A limit or stop order placed from the ticket shows here until it fills.</p>;
   return (
     <div className="relative overflow-x-auto">
       <table className="w-full border-collapse">
-        <thead><tr className="border-b border-border"><th className={th}>Symbol</th><th className={th}>Type</th><th className={th}>Lots</th><th className={th}>Price</th><th className={th}>Stop</th><th className={th}>Target</th><th className={th}><span className="sr-only">Actions</span></th></tr></thead>
+        <thead><tr className="border-b border-border"><th className={th}>Symbol</th><th className={th}>Type</th><th className={th}>{unit === "pct" ? "Size" : "Lots"}</th><th className={th}>Price</th><th className={th}>Stop</th><th className={th}>Target</th><th className={th}><span className="sr-only">Actions</span></th></tr></thead>
         <tbody>
           {orders.map((o) => {
             const d = symbols.find((s) => s.s === o.symbol)?.digits ?? 5, busy = commands.some((c) => c.ticket === o.ticket && isBusy(c));
@@ -116,9 +119,10 @@ export function Orders({ orders, symbols, commands, canAct, onPick, onModify, on
 
 const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 export function Activity({ commands, events, symbols }: { commands: Command[]; events: TerminalEvent[]; symbols: SymbolInfo[] }) {
+  const unit = useUnit();
   const rows = [
-    ...commands.map((c) => { const v = statusView(c, symbols.find((s) => s.s === c.symbol)?.digits ?? 5); return { key: `c${c.id}`, at: c.created_at, tone: v.tone, label: v.label, detail: v.detail }; }),
-    ...events.map((e) => ({ key: `e${e.id}`, at: e.at, tone: "note" as const, label: e.kind === "trail" ? "Trailing stop" : "MT5", detail: e.body })),
+    ...commands.map((c) => { const v = statusView(c, symbols.find((s) => s.s === c.symbol)?.digits ?? 5, unit === "pct" ? "Bybit" : "MT5"); return { key: `c${c.id}`, at: c.created_at, tone: v.tone, label: v.label, detail: v.detail }; }),
+    ...events.map((e) => ({ key: `e${e.id}`, at: e.at, tone: "note" as const, label: e.kind === "trail" ? "Trailing stop" : unit === "pct" ? "J_Bybit" : "MT5", detail: e.body })),
   ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 60);
   if (!rows.length) return <p className="px-4 py-6 text-[14px] text-muted">Nothing yet. Every order sent from here is listed with what MT5 answered.</p>;
   return (

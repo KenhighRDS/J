@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { barTimeOf, closeReason, closedPips, findSymbols, positionFigures, symbolGroups, type MarketList, fmtBrokerTime, focusRange, historyTotals, indexOfTime, timeOfIndex, versionAtLeast, type ClosedTrade } from "../src/lib/terminal/math.ts";
+import { barTimeOf, closeReason, closedPips, closedMove, findSymbols, fmtMove, moveFor, positionFigures, symbolGroups, type MarketList, fmtBrokerTime, focusRange, historyTotals, indexOfTime, timeOfIndex, versionAtLeast, type ClosedTrade } from "../src/lib/terminal/math.ts";
 import { FX_PAIRS, LINK_CODE_MAX, entryProblem, fmtPips, linkCode, levelProblem, lotsForRisk, mergeTail, pipsFor, presetSymbols, moneyFor, rMultiple, snapLots, snapPrice, statusView, toBars, type Command, type SymbolInfo } from "../src/lib/terminal/math.ts";
 import { accessLine, hasForex, homeFor } from "../src/lib/channels.ts";
 
@@ -245,4 +245,21 @@ test("position box: target, stop and result in pips, and reward over risk", () =
   assert.equal(short.target, 200); assert.equal(short.stop, 100); assert.equal(short.result, -40); assert.ok(Math.abs((short.ratio ?? 0) - 2) < 1e-9);
   const locked = positionFigures("buy", 1.1, 1.101, null, null, 0.0001);
   assert.deepEqual(locked, { target: null, stop: -10, result: null, ratio: null }, "a stop moved into profit is no risk: no ratio");
+});
+
+test("Bybit shows moves in percent of the price, never pips or money", () => {
+  assert.equal(moveFor("pct", undefined, 60000, 1104), 1.84);
+  assert.equal(fmtMove("pct", -0.5), "-0.50%");
+  assert.equal(fmtMove("pips", 12), "+12.0 pips", "MT5 keeps pips");
+  const f = positionFigures("sell", 3000, 3060, 2880, 2970, 0, "pct");
+  assert.deepEqual([f.target, f.stop, f.result], [4, 2, 1]);
+  const t = { side: "buy", price_open: 100, price_close: 103, symbol: "SOLUSDT", digits: 3 } as unknown as ClosedTrade;
+  assert.equal(closedMove("pct", t), 3);
+  assert.equal(historyTotals([t, t], "pct").pips, 6);
+});
+
+test("a Bybit close is named for Bybit", () => {
+  assert.equal(closeReason({ reason: "stopout", magic: 0 }, undefined, "pct"), "Liquidated");
+  assert.equal(closeReason({ reason: "manual", magic: 0 }, undefined, "pct"), "Closed on Bybit");
+  assert.equal(closeReason({ reason: "manual", magic: 0 }), "Closed in MT5");
 });

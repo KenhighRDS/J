@@ -3,9 +3,10 @@
 // window of its own on another screen.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Sheet } from "../../components/ui";
-import { api as liveApi, HISTORY_EA, TIMEFRAMES, usePolled, useTerminalState, type Notice, type TerminalApi, type Tf } from "../../lib/terminal/api";
+import { api as liveApi, HISTORY_EA, TIMEFRAMES, usePolled, useTerminalState, type Notice, type TerminalApi, type Tf, type Venue, type Venues } from "../../lib/terminal/api";
+import { UnitContext, useUnit } from "./unit";
 import { DRAW_COLORS, type Drawing, type Tool } from "../../lib/terminal/draw";
-import { closedPips, findSymbols, fmtPips, fmtPrice, isBusy, levelProblem, pipsFor, pipSizeOf, presetSymbols, snapPrice, symbolGroups, versionAtLeast, type ClosedTrade, type MarketList, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
+import { closedMove, findSymbols, fmtMove, fmtPrice, isBusy, levelProblem, moveFor, pipSizeOf, presetSymbols, snapPrice, symbolGroups, versionAtLeast, type ClosedTrade, type MarketList, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
 import { PANELS_CHANNEL, readHit, readPanelMsg, type PanelMsg } from "../../lib/terminal/panels";
 import { scanPatterns } from "../../lib/terminal/patterns";
 import { AlertsPanel } from "./Alerts";
@@ -41,11 +42,13 @@ function readPop(): Pop {
   return null;
 }
 const SPARE_TFS: Tf[] = ["H1", "H4", "D1", "M15"];
-function firstCells(pop: Pop): { cells: Cell[]; layout: Layout } {
+/** The charts open on each account are remembered apart: a gold chart means nothing on Bybit. */
+const cellsKey = (venue: Venue) => (venue === "bybit" ? "jt.cells.bybit" : "jt.cells");
+function firstCells(pop: Pop, venue: Venue): { cells: Cell[]; layout: Layout } {
   const blank = (symbol: string | null): Cell[] => SPARE_TFS.map((tf) => ({ symbol, tf }));
   if (pop) { const c = blank(pop.symbol); if (pop.kind === "chart") c[0].tf = pop.tf; return { cells: c, layout: 1 }; }
-  const old = load<string | null>("jt.symbol", null), oldTf = load<string>("jt.tf", "H1");
-  const saved = load<{ cells?: { symbol?: unknown; tf?: unknown }[]; layout?: unknown } | null>("jt.cells", null);
+  const old = venue === "bybit" ? null : load<string | null>("jt.symbol", null), oldTf = load<string>("jt.tf", "H1");
+  const saved = load<{ cells?: { symbol?: unknown; tf?: unknown }[]; layout?: unknown } | null>(cellsKey(venue), null);
   const cells = blank(old); if (isTf(oldTf)) cells[0].tf = oldTf;
   (saved?.cells ?? []).slice(0, 4).forEach((c, i) => { cells[i] = { symbol: typeof c?.symbol === "string" ? c.symbol : null, tf: isTf(c?.tf) ? c.tf : cells[i].tf }; });
   return { cells, layout: saved?.layout === 2 || saved?.layout === 4 ? saved.layout : 1 };
@@ -165,9 +168,49 @@ function SymbolPicker({ open, onClose, api, watch, onToggle, onSet }: { open: bo
   );
 }
 
+/** The account switch: the terminal works on the MT5 or on Bybit. Each has its own EA, link, limits and charts. */
+function VenueSwitch({ venues, onPick, busy }: { venues: Venues; onPick: (v: Venue) => void; busy: boolean }) {
+  const opt = (v: Venue, label: string) => {
+    const on = venues.venue === v, i = venues[v], dot = i.own || i.house ? (i.online ? "bg-buy" : "bg-sell") : "bg-chrome-3";
+    return (
+      <button type="button" aria-pressed={on} disabled={busy} onClick={() => onPick(v)} title={i.own || i.house ? (i.online ? `${label} online` : `${label} offline`) : `${label} not linked`}
+        className={`focus-ring flex h-7 items-center gap-1.5 rounded-[8px] px-2.5 text-[13px] transition-colors disabled:opacity-60 ${on ? "bg-surface-2 text-text" : "text-muted hover:text-text"}`}>
+        <span className={`h-1.5 w-1.5 rounded-full ${dot}`} aria-hidden />{label}
+      </button>
+    );
+  };
+  return <div className="inline-flex shrink-0 gap-0.5 rounded-[10px] border border-border p-0.5" role="group" aria-label="Account">{opt("mt5", "MT5")}{opt("bybit", "Bybit")}</div>;
+}
+
 export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; previewCode?: string }) {
+  const [venues, setVenues] = useState<Venues | null>(null);
+  const [ready, setReady] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let on = true;
+    // an account switched in another tab or window shows here at the next look
+    const get = () => api.venues().then((v) => { if (on) { setVenues(v); setReady(true); } }).catch(() => { if (on) setReady(true); });
+    void get(); const t = setInterval(get, 15000);
+    return () => { on = false; clearInterval(t); };
+  }, [api]);
+  const venue: Venue = venues?.venue ?? "mt5";
+  const pick = async (v: Venue) => {
+    if (v === venue || busy) return;
+    setBusy(true);
+    try { await api.useVenue(v); setVenues(await api.venues()); } catch { /* the switch stays where it was */ } finally { setBusy(false); }
+  };
+  if (!ready) return <div className="grid h-full place-items-center text-[14px] text-muted">Loading the terminal…</div>;
+  return (
+    <UnitContext.Provider value={venue === "bybit" ? "pct" : "pips"}>
+      <Desk key={venue} api={api} previewCode={previewCode} venue={venue} switcher={venues ? <VenueSwitch venues={venues} onPick={(v) => void pick(v)} busy={busy} /> : null} />
+    </UnitContext.Provider>
+  );
+}
+
+function Desk({ api, previewCode, venue, switcher }: { api: TerminalApi; previewCode?: string; venue: Venue; switcher: ReactNode }) {
+  const unit = useUnit(), bybit = venue === "bybit", eaName = bybit ? "J_Bybit" : "MT5";
   const pop = useMemo(readPop, []);
-  const first = useMemo(() => firstCells(pop), [pop]);
+  const first = useMemo(() => firstCells(pop, venue), [pop, venue]);
   const [cells, setCells] = useState<Cell[]>(first.cells);
   const [layout, setLayout] = useState<Layout>(first.layout);
   const [activeIdx, setActiveIdx] = useState(0);
@@ -217,7 +260,7 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
 
   const { state, stateFor, error, refresh } = useTerminalState(symbol, tf, api);
   const linked = !!state?.linked;
-  useEffect(() => { if (!pop) save("jt.cells", { cells, layout }); }, [cells, layout, pop]);
+  useEffect(() => { if (!pop) save(cellsKey(venue), { cells, layout }); }, [cells, layout, pop, venue]);
   useEffect(() => save("jt.ind", indicators), [indicators]);
   useEffect(() => save("jt.size", { mode: draft.mode, riskPct: draft.riskPct }), [draft.mode, draft.riskPct]);
 
@@ -368,6 +411,7 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
     if (!symbol) return;
     await run(() => api.order({ symbol, side: draft.side, type: draft.type, lots, price: draft.type === "market" ? null : draft.price, sl: draft.sl, tp: draft.tp }));
   };
+  const setLeverage = async (leverage: number) => { if (symbol) await run(() => api.leverage(symbol, leverage)); };
   const modifyPos = (p: Position, sl: number | null, tp: number | null) => {
     const q = symbols.find((x) => x.s === p.symbol), now = q?.live ? (p.side === "buy" ? q.bid : q.ask) : null;
     const bad = levelProblem(p.side, now ?? p.price_current, sl, tp);
@@ -393,12 +437,14 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
   const cellLines = useMemo<ChartLine[][]>(() => cells.slice(0, count).map((cell, i) => {
     const s = cell.symbol, q = symbols.find((x) => x.s === s);
     if (!s) return [];
-    const out: ChartLine[] = [], pips = (dist: number) => fmtPips(pipsFor(q, dist)) || undefined;   // the distance to a level, signed as a result
+    // the distance to a level, signed as a result: pips on MT5, percent of the entry on Bybit
+    const out: ChartLine[] = [], move = (base: number | null | undefined, dist: number) => fmtMove(unit, moveFor(unit, q, base, dist)) || undefined;
     for (const p of positions.filter((x) => x.symbol === s)) {
       const busy = commands.some((c) => c.ticket === p.ticket && isBusy(c));
-      out.push({ id: `pos:${p.ticket}:open`, price: p.price_open, tone: "entry", label: `${p.side === "buy" ? "Buy" : "Sell"} ${p.volume}`, note: p.price_current != null ? pips(p.side === "buy" ? p.price_current - p.price_open : p.price_open - p.price_current) : undefined });
-      if (p.sl != null) out.push({ id: `pos:${p.ticket}:sl`, price: p.sl, tone: "sl", label: "Stop", draggable: own && !busy, note: pips(p.side === "buy" ? p.sl - p.price_open : p.price_open - p.sl) });
-      if (p.tp != null) out.push({ id: `pos:${p.ticket}:tp`, price: p.tp, tone: "tp", label: "Target", draggable: own && !busy, note: pips(p.side === "buy" ? p.tp - p.price_open : p.price_open - p.tp) });
+      out.push({ id: `pos:${p.ticket}:open`, price: p.price_open, tone: "entry", label: `${p.side === "buy" ? "Buy" : "Sell"} ${p.volume}`, note: p.price_current != null ? move(p.price_open, p.side === "buy" ? p.price_current - p.price_open : p.price_open - p.price_current) : undefined });
+      if (p.liq != null && p.liq > 0) out.push({ id: `pos:${p.ticket}:liq`, price: p.liq, tone: "liq", label: "Liquidation", note: move(p.price_open, -Math.abs(p.price_open - p.liq)) });
+      if (p.sl != null) out.push({ id: `pos:${p.ticket}:sl`, price: p.sl, tone: "sl", label: "Stop", draggable: own && !busy, note: move(p.price_open, p.side === "buy" ? p.sl - p.price_open : p.price_open - p.sl) });
+      if (p.tp != null) out.push({ id: `pos:${p.ticket}:tp`, price: p.tp, tone: "tp", label: "Target", draggable: own && !busy, note: move(p.price_open, p.side === "buy" ? p.tp - p.price_open : p.price_open - p.tp) });
     }
     for (const o of orders.filter((x) => x.symbol === s)) {
       const busy = commands.some((c) => c.ticket === o.ticket && isBusy(c)), side = o.type.startsWith("buy") ? "Buy" : "Sell";
@@ -414,11 +460,11 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
     if (own && i === active) {
       const entry = draft.type === "market" ? (draft.side === "buy" ? q?.ask : q?.bid) ?? null : draft.price;
       if (draft.type !== "market" && draft.price != null) out.push({ id: "draft:price", price: draft.price, tone: "entry", label: `New ${draft.side} ${draft.type}`, draggable: true });
-      if (draft.sl != null) out.push({ id: "draft:sl", price: draft.sl, tone: "sl", label: "New stop", draggable: true, note: entry != null ? pips(-Math.abs(entry - draft.sl)) : undefined });
-      if (draft.tp != null) out.push({ id: "draft:tp", price: draft.tp, tone: "tp", label: "New target", draggable: true, note: entry != null ? pips(Math.abs(draft.tp - entry)) : undefined });
+      if (draft.sl != null) out.push({ id: "draft:sl", price: draft.sl, tone: "sl", label: "New stop", draggable: true, note: entry != null ? move(entry, -Math.abs(entry - draft.sl)) : undefined });
+      if (draft.tp != null) out.push({ id: "draft:tp", price: draft.tp, tone: "tp", label: "New target", draggable: true, note: entry != null ? move(entry, Math.abs(draft.tp - entry)) : undefined });
     }
     return out;
-  }), [cells, count, active, symbols, positions, orders, commands, alertList, draft, own]);
+  }), [cells, count, active, symbols, positions, orders, commands, alertList, draft, own, unit]);
 
   // trades on each chart: an arrow where every open trade started, and the closed trades of that symbol
   const cellTrades = useMemo<ChartTrade[][]>(() => cells.slice(0, count).map((cell) => {
@@ -427,11 +473,11 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
     const out: ChartTrade[] = [];
     if (histMarks || focus?.deal != null) {
       const closed = (history ?? []).filter((t) => t.symbol === s && (histMarks || t.deal === focus?.deal)).slice(0, 40).reverse();
-      for (const t of closed) { const v = closedPips(t); out.push({ id: `h${t.deal}`, side: t.side, openT: t.opened_at, openP: t.price_open, closeT: t.closed_at, closeP: t.price_close, text: v == null ? undefined : fmtPips(v), tone: v == null || v === 0 ? "flat" : v > 0 ? "up" : "down" }); }
+      for (const t of closed) { const v = closedMove(unit, t); out.push({ id: `h${t.deal}`, side: t.side, openT: (t.opened_at ?? 0) > 0 ? t.opened_at : null, openP: t.price_open, closeT: t.closed_at, closeP: t.price_close, text: v == null ? undefined : fmtMove(unit, v), tone: v == null || v === 0 ? "flat" : v > 0 ? "up" : "down" }); }
     }
     for (const p of positions) if (p.symbol === s) out.push({ id: `p${p.ticket}`, side: p.side, openT: p.opened_at, openP: p.price_open });
     return out;
-  }), [cells, count, positions, history, histMarks, focus?.deal]);
+  }), [cells, count, positions, history, histMarks, focus?.deal, unit]);
 
   // every open trade, whether J, MT5 or another EA opened it, drawn as a long or short position box, and the closed
   // trades on the chart likewise
@@ -439,16 +485,16 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
     const s = cell.symbol, q = symbols.find((x) => x.s === s), pip = pipSizeOf(q ?? (s ? { s, digits: null } : undefined));
     if (!s) return [];
     const out: ChartPosition[] = positions.filter((p) => p.symbol === s).map((p) => ({
-      id: `p${p.ticket}`, side: p.side, openT: p.opened_at, entry: p.price_open, sl: p.sl, tp: p.tp, pip,
+      id: `p${p.ticket}`, side: p.side, openT: p.opened_at, entry: p.price_open, sl: p.sl, tp: p.tp, pip, unit,
       now: p.price_current ?? (p.side === "buy" ? q?.bid : q?.ask) ?? null, slLine: `pos:${p.ticket}:sl`, tpLine: `pos:${p.ticket}:tp`,
     }));
     // closed trades shown on the chart (History switch, or the one picked in History) end their box on the closing candle
     if (histMarks || focus?.deal != null) {
-      for (const t of (history ?? []).filter((x) => x.symbol === s && (histMarks || x.deal === focus?.deal) && (x.sl != null || x.tp != null)).slice(0, 40))
-        out.push({ id: `h${t.deal}`, side: t.side, openT: t.opened_at, closeT: t.closed_at, entry: t.price_open, sl: t.sl, tp: t.tp, now: t.price_close, pip: pipSizeOf({ s: t.symbol, digits: t.digits ?? 5 }) });
+      for (const t of (history ?? []).filter((x) => x.symbol === s && (histMarks || x.deal === focus?.deal) && (x.sl != null || x.tp != null) && (x.opened_at ?? 0) > 0).slice(0, 40))
+        out.push({ id: `h${t.deal}`, side: t.side, openT: t.opened_at, closeT: t.closed_at, entry: t.price_open, sl: t.sl, tp: t.tp, now: t.price_close, pip: pipSizeOf({ s: t.symbol, digits: t.digits ?? 5 }), unit });
     }
     return out;
-  }), [cells, count, positions, symbols, history, histMarks, focus?.deal]);
+  }), [cells, count, positions, symbols, history, histMarks, focus?.deal, unit]);
 
   const onMove = (s: string | null) => (id: string, price: number) => {
     const [kind, ref, part] = id.split(":"), p = snapPrice(price, symbols.find((x) => x.s === s));
@@ -534,7 +580,7 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
   const frame = pop ? "h-dvh" : "min-h-full lg:h-full lg:min-h-0";
   if (error && !state) return <div className="p-6 text-[15px] text-muted" role="alert">{/no terminal access/i.test(error) ? "The terminal is not switched on for your account." : `Could not load the terminal: ${error}`}</div>;
   if (!state) return <div className={`grid place-items-center text-[14px] text-muted ${pop ? "h-dvh" : "h-full"}`}>Loading the terminal…</div>;
-  if (!state.linked) return <div className="jt mx-auto max-w-[720px] p-5"><LinkSteps api={api} online={false} account={undefined} onChanged={refresh} preview={previewCode} /></div>;
+  if (!state.linked) return <div className="jt mx-auto max-w-[720px] p-5">{switcher ? <div className="mb-5">{switcher}</div> : null}<LinkSteps api={api} online={false} account={undefined} onChanged={refresh} preview={previewCode} /></div>;
 
   const busyCount = commands.filter(isBusy).length;
   const tabs: { key: Tab; label: string; small?: boolean }[] = [
@@ -543,11 +589,11 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
     ...(own ? [{ key: "positions" as const, label: `Trades${positions.length ? ` ${positions.length}` : ""}` }, { key: "orders" as const, label: `Orders${orders.length ? ` ${orders.length}` : ""}` }, { key: "history" as const, label: "History" }, { key: "activity" as const, label: busyCount ? "Activity…" : "Activity" }] : []),
     { key: "alerts", label: `Alerts${alertList.length ? ` ${alertList.length}` : ""}` },
     { key: "scanner", label: `Scanner${scan.hits.length ? ` ${scan.hits.length}` : ""}` },
-    { key: "settings", label: own ? "Settings" : "Link MT5" },
+    { key: "settings", label: own ? "Settings" : bybit ? "Link Bybit" : "Link MT5" },
   ];
   const tabOn = tabs.some((t) => t.key === tab) ? tab : own ? "positions" : "scanner";
   const narrowOnly = panelOnly ? "" : "lg:hidden";   // the ticket and the watchlist have their own columns on a wide page
-  const ticket = own ? <Ticket sym={sym} draft={draft} setDraft={setDraft} settings={state.settings} balance={balance} online={online} last={last} onSend={sendDraft} error={flash} /> : null;
+  const ticket = own ? <Ticket sym={sym} draft={draft} setDraft={setDraft} settings={state.settings} balance={balance} online={online} last={last} onSend={sendDraft} error={flash} onLeverage={bybit ? setLeverage : undefined} /> : null;
   const watchlist = <Watchlist symbols={symbols} watch={watch} current={symbol} hits={scan.hits} canEdit={own} onPick={pick} onRemove={(s) => void toggleWatch(s)} onAdd={() => setPicker(true)} />;
   const emptyText = own ? "Add a symbol to the watchlist to open its chart." : "Pick a symbol from the watchlist.";
   const items = symbol ? drawn[symbol] ?? [] : [];
@@ -635,10 +681,11 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
           </>
         ) : null}
         <div className="ml-auto flex items-center gap-3 text-[13px]">
-          <span className="flex items-center gap-1.5" role="status"><span className={`h-2 w-2 rounded-full ${online ? "bg-buy" : "bg-sell"}`} aria-hidden /><span className={online ? "text-muted" : "text-sell"}>{online ? (own ? "MT5 online" : "Live prices") : "MT5 offline"}</span></span>
+          {pop ? null : switcher}
+          <span className="flex items-center gap-1.5" role="status"><span className={`h-2 w-2 rounded-full ${online ? "bg-buy" : "bg-sell"}`} aria-hidden /><span className={online ? "text-muted" : "text-sell"}>{online ? (own ? `${eaName} online` : "Live prices") : `${eaName} offline`}</span></span>
         </div>
       </header>
-      {!online ? <p className="shrink-0 border-b border-border bg-surface px-3 py-2 text-[13px] text-muted">{own ? "MT5 is not answering. Prices are frozen and no order can be sent until the EA is running again." : "The price feed is offline right now."}</p> : null}
+      {!online ? <p className="shrink-0 border-b border-border bg-surface px-3 py-2 text-[13px] text-muted">{own ? `${eaName} is not answering. Prices are frozen and no order can be sent until the EA is running again.` : "The price feed is offline right now."}</p> : null}
       {own && online && state.settings && !state.settings.trading_enabled && !chartsOnly ? (
         <p className="shrink-0 border-b border-border bg-surface px-3 py-2 text-[13px] text-muted">New trades from J are off. <button type="button" className="focus-ring rounded text-text underline decoration-border underline-offset-4" onClick={() => showTab("settings", undefined, true)}>Open settings</button> to switch them on.</p>
       ) : null}

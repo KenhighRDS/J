@@ -3,6 +3,9 @@
 Charts, a pattern scanner and trading through your own MT5, on the web app only (`/terminal`). The Android app does
 not have it.
 
+The terminal also trades **Bybit USDT futures** through a second EA, J_Bybit: switch between MT5 and Bybit in the
+terminal's header. See [bybit.md](bybit.md). Everything below is about the MT5 account unless it says otherwise.
+
 ## Who sees it
 
 Admins, and members whose **Terminal** switch is on (Admin, Users, open the member). Like every other switch it lasts

@@ -643,6 +643,58 @@ reset role;
 update public.terminal_links set market_watch = (select mw from _mw), market_paths = '{}', last_sync = (select seen from _mw)
  where user_id = '11111111-1111-1111-1111-111111111111';
 
+-- ---------- terminal: a Bybit account beside MT5 (J_Bybit EA) ----------
+set role authenticated; set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+do $$ declare v jsonb := public.terminal_venues(); begin
+  assert v ->> 'venue' = 'mt5' and (v -> 'mt5' ->> 'own')::boolean and not (v -> 'bybit' ->> 'own')::boolean, 'the page starts on MT5; no Bybit link yet';
+  perform public.terminal_use('bybit');
+  assert not (public.terminal_state() ->> 'linked')::boolean, 'on Bybit with no Bybit link and no Bybit house feed there is nothing to show';
+end $$;
+insert into _term select 'bybit', public.terminal_new_key();
+reset role;
+do $$ declare k text := (select t.k from _term t where t.who = 'bybit'); r text; begin
+  assert (select count(*) from public.terminal_links where user_id = '11111111-1111-1111-1111-111111111111') = 2, 'one link per account: MT5 and Bybit';
+  assert (select is_house from public.terminal_links where user_id = '11111111-1111-1111-1111-111111111111' and venue = 'bybit'), 'the first admin Bybit link is the Bybit house feed';
+  r := public.terminal_sync(k, '{"v":"1.00","acct":{"login":"bybit-uta","server":"Bybit","company":"Bybit","cur":"USDT","bal":2000,"eq":2000,"free":2000,"lev":10,"trade":true,"hedge":false},
+    "mw":["BTCUSDT","ETHUSDT"],"mwp":["Crypto/Perpetuals","Crypto/Perpetuals"],
+    "sym":[{"s":"BTCUSDT","dg":1,"pt":0.1,"ts":0.1,"tv":0.1,"cs":1,"vmin":0.001,"vmax":100,"vstep":0.001,"sl":0}],
+    "q":[{"s":"BTCUSDT","b":60000.0,"a":60000.1,"t":1765700000}],
+    "pos":[{"t":7001,"s":"BTCUSDT","d":"buy","v":0.002,"o":59000,"sl":58000,"tp":63000,"p":60000,"pl":0,"sw":0,"m":0,"c":"","at":1765690000,"lq":52000.5}],"ord":[]}');
+  assert r like 'cfg|%;v|1000;h|%', format('a Bybit link is told its order value limit: %s', r);
+  assert (select liq from public.terminal_positions where ticket = 7001) = 52000.5, 'the liquidation price is kept';
+end $$;
+set role authenticated; set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+do $$ declare st jsonb; n int := 0; cid uuid; begin
+  st := public.terminal_state('BTCUSDT', 'H1');
+  assert (st ->> 'online')::boolean and st -> 'account' ->> 'company' = 'Bybit' and (st -> 'positions' -> 0 ->> 'liq')::numeric = 52000.5, 'the page sees the Bybit account and its liquidation price';
+  assert public.terminal_market_list() -> 'p' ->> 0 = 'Crypto/Perpetuals', 'and Bybit''s contracts';
+  begin perform public.terminal_order('BTCUSDT', 'buy', 'market', 0.002); exception when others then if sqlerrm like 'Trading from J is switched off%' then n := n + 1; end if; end;
+  perform public.terminal_save_settings('{"trading_enabled":true,"max_value":500}');
+  begin perform public.terminal_order('BTCUSDT', 'buy', 'market', 0.01); exception when others then if sqlerrm like 'Above your limit of 500 USDT%' then n := n + 1; end if; end;
+  begin perform public.terminal_order('BTCUSDT', 'buy', 'market', 0.0015); exception when others then if sqlerrm like 'Size must move in steps of 0.001%' then n := n + 1; end if; end;
+  begin perform public.terminal_leverage('BTCUSDT', 0.5); exception when others then if sqlerrm like 'Leverage goes from 1%' then n := n + 1; end if; end;
+  assert n = 4, format('Bybit orders are checked in coins and USDT value (%s of 4)', n);
+  cid := public.terminal_order('BTCUSDT', 'buy', 'market', 0.005, null, 59000, 62000);
+  assert cid is not null and public.terminal_leverage('BTCUSDT', 10) is not null, 'a Bybit order and a leverage change are queued';
+  perform public.terminal_use('mt5');
+  assert public.terminal_state() -> 'account' ->> 'server' = 'Demo-Server', 'back on MT5 the page sees the MT5 account again';
+  n := 0;
+  begin perform public.terminal_leverage('XAUUSD', 10); exception when others then if sqlerrm like 'Leverage is set in MT5%' then n := 1; end if; end;
+  assert n = 1, 'no leverage command for MT5';
+end $$;
+reset role;
+do $$ declare k text := (select t.k from _term t where t.who = 'bybit'); r text; begin
+  r := public.terminal_sync(k, '{"v":"1.00","pos":[],"ord":[]}');
+  assert r like '%;c|%|market|BTCUSDT|buy|market|0.005|0|59000|62000|0|%' and r like '%;c|%|leverage|BTCUSDT|||10|%', format('the J_Bybit EA receives the order and the leverage change: %s', r);
+  assert (select count(*) from public.terminal_commands c join public.terminal_links l on l.id = c.link_id where l.venue = 'mt5' and c.symbol = 'BTCUSDT') = 0, 'nothing of it reaches the MT5 link';
+end $$;
+set role authenticated; set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+select public.terminal_use('bybit'); select public.terminal_unlink(); select public.terminal_use('mt5');
+reset role;
+do $$ begin
+  assert (select count(*) from public.terminal_links where user_id = '11111111-1111-1111-1111-111111111111') = 1, 'unlinking Bybit leaves the MT5 link';
+end $$;
+
 -- ---------- terminal workspace: several charts, drawings, alerts ----------
 -- a netting account, and an account switch
 do $$ declare k text := (select t.k from _term t where t.who = 'admin'); r text; begin

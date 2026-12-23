@@ -21,7 +21,7 @@
 //| here again; a stop is only ever tightened.                       |
 //+------------------------------------------------------------------+
 #property copyright "J"
-#property version   "1.12"
+#property version   "1.13"
 #property description "J Terminal link: prices and trades between this MT5 and the J web terminal."
 
 #include <Trade/Trade.mqh>

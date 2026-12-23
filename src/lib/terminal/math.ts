@@ -9,6 +9,8 @@ export type SymbolInfo = {
 };
 export type Position = {
   ticket: number; symbol: string; side: "buy" | "sell"; volume: number; price_open: number; sl: number | null; tp: number | null;
+  /** Bybit: the liquidation price */
+  liq?: number | null;
   price_current: number | null; profit: number | null; swap: number | null; magic: number | null; comment: string | null; opened_at: number | null;
 };
 export type PendingOrder = {
@@ -24,7 +26,7 @@ export type ClosedTrade = {
 };
 export type CommandStatus = "queued" | "sent" | "done" | "rejected" | "expired";
 export type Command = {
-  id: string; kind: "market" | "pending" | "modify" | "close" | "cancel"; symbol: string | null; side: "buy" | "sell" | null;
+  id: string; kind: "market" | "pending" | "modify" | "close" | "cancel" | "leverage"; symbol: string | null; side: "buy" | "sell" | null;
   order_type: "market" | "limit" | "stop" | null; volume: number | null; price: number | null; sl: number | null; tp: number | null; ticket: number | null;
   status: CommandStatus; created_at: string; expires_at: string; sent_at: string | null; done_at: string | null;
   retcode: number | null; message: string | null; fill_price: number | null; fill_volume: number | null;
@@ -87,14 +89,17 @@ export function snapPrice(value: number, sym: Pick<SymbolInfo, "tick_size" | "di
 export function entryProblem(a: {
   side: "buy" | "sell"; type: "market" | "limit" | "stop"; lots: number; price: number | null; sl: number | null; tp: number | null;
   sym: SymbolInfo | undefined; maxLot: number | null;
+  /** Bybit: sizes are coins and the limit is the order value in USDT */
+  maxValue?: number | null;
 }): string | null {
-  const { sym } = a;
-  if (!sym || sym.vol_min == null) return "Waiting for MT5 to send this symbol.";
+  const { sym } = a, coins = a.maxValue != null;
+  if (!sym || sym.vol_min == null) return `Waiting for ${coins ? "J_Bybit" : "MT5"} to send this symbol.`;
   if (!sym.live || sym.bid == null || sym.ask == null) return "No live price.";
-  if (!(a.lots > 0)) return "Enter a lot size.";
+  if (!(a.lots > 0)) return coins ? "Enter a size." : "Enter a lot size.";
   if (a.maxLot != null && a.lots > a.maxLot) return `Above your limit of ${a.maxLot} lots.`;
-  if (a.lots < sym.vol_min || (sym.vol_max != null && a.lots > sym.vol_max)) return `The broker takes ${sym.vol_min} to ${sym.vol_max} lots.`;
+  if (a.lots < sym.vol_min || (sym.vol_max != null && a.lots > sym.vol_max)) return coins ? `Bybit takes ${sym.vol_min} to ${sym.vol_max} on ${sym.s}.` : `The broker takes ${sym.vol_min} to ${sym.vol_max} lots.`;
   let ref = a.side === "buy" ? sym.ask : sym.bid;
+  if (coins && a.lots * (a.type === "market" ? ref : a.price ?? ref) > a.maxValue! + 1e-9) return `Above your limit of ${a.maxValue} USDT per order.`;
   if (a.type !== "market") {
     if (a.price == null || !(a.price > 0)) return "Enter a price.";
     const wrong = a.type === "limit" ? (a.side === "buy" ? a.price >= sym.ask : a.price <= sym.bid) : (a.side === "buy" ? a.price <= sym.ask : a.price >= sym.bid);
@@ -177,21 +182,26 @@ export function levelProblem(side: "buy" | "sell", ref: number | null | undefine
 
 export type StatusView = { step: 0 | 1 | 2; tone: "wait" | "ok" | "bad"; label: string; detail: string };
 
-/** What a command's status means on screen. step: 0 waiting for MT5, 1 at MT5, 2 answered. */
-export function statusView(c: Command, digits = 5): StatusView {
+/** What a command's status means on screen. step: 0 waiting for MT5 (or J_Bybit), 1 at MT5, 2 answered.
+ *  On Bybit a trade is named by its symbol: its ticket is only J's number for it. */
+export function statusView(c: Command, digits = 5, venue: "MT5" | "Bybit" = "MT5"): StatusView {
+  const ref = venue === "Bybit" && c.symbol ? c.symbol : `#${c.ticket}`, ea = venue === "Bybit" ? "J_Bybit" : "MT5";
   const what = c.kind === "market" || c.kind === "pending" ? `${c.side === "buy" ? "Buy" : "Sell"} ${c.volume ?? ""} ${c.symbol ?? ""}`.trim()
-    : c.kind === "modify" ? `Change #${c.ticket}` : c.kind === "close" ? `Close #${c.ticket}${c.volume ? ` (${c.volume})` : ""}` : `Cancel #${c.ticket}`;
-  if (c.status === "queued") return { step: 0, tone: "wait", label: "Waiting for MT5", detail: what };
-  if (c.status === "sent") return { step: 1, tone: "wait", label: "Sent to MT5", detail: what };
-  if (c.status === "expired") return { step: 2, tone: "bad", label: "No result", detail: c.message ?? "MT5 did not answer." };
-  if (c.status === "rejected") return { step: 2, tone: "bad", label: "Rejected", detail: c.message ?? "The broker refused it." };
+    : c.kind === "leverage" ? `Leverage ${c.volume ?? ""}x ${c.symbol ?? ""}`.trim()
+    : c.kind === "modify" ? `Change ${ref}` : c.kind === "close" ? `Close ${ref}${c.volume ? ` (${c.volume})` : ""}` : `Cancel ${ref}`;
+  if (c.status === "queued") return { step: 0, tone: "wait", label: `Waiting for ${ea}`, detail: what };
+  if (c.status === "sent") return { step: 1, tone: "wait", label: `Sent to ${venue}`, detail: what };
+  if (c.status === "expired") return { step: 2, tone: "bad", label: "No result", detail: c.message ?? `${ea} did not answer.` };
+  if (c.status === "rejected") return { step: 2, tone: "bad", label: "Rejected", detail: c.message ?? `${venue === "Bybit" ? "Bybit" : "The broker"} refused it.` };
   const took = c.done_at ? Math.max(0, (Date.parse(c.done_at) - Date.parse(c.created_at)) / 1000) : null;
   const time = took == null ? "" : ` in ${took < 10 ? took.toFixed(1) : Math.round(took)} s`;
-  if (c.kind === "market") return { step: 2, tone: "ok", label: "Filled", detail: `${what} at ${c.fill_price != null ? c.fill_price.toFixed(digits) : "market"}${c.ticket ? `, ticket #${c.ticket}` : ""}${time}` };
-  if (c.kind === "pending") return { step: 2, tone: "ok", label: "Order placed", detail: `${what} ${c.order_type} at ${c.price?.toFixed(digits) ?? ""}${c.ticket ? `, ticket #${c.ticket}` : ""}${time}` };
-  if (c.kind === "close") return { step: 2, tone: "ok", label: "Closed", detail: `#${c.ticket}${c.fill_volume ? ` ${c.fill_volume} lots` : ""}${c.fill_price != null ? ` at ${c.fill_price.toFixed(digits)}` : ""}${time}` };
-  if (c.kind === "cancel") return { step: 2, tone: "ok", label: "Cancelled", detail: `Order #${c.ticket}${time}` };
-  return { step: 2, tone: "ok", label: "Changed", detail: `#${c.ticket}${c.sl != null ? ` stop ${c.sl.toFixed(digits)}` : ""}${c.tp != null ? ` target ${c.tp.toFixed(digits)}` : ""}${time}` };
+  const tk = venue === "Bybit" || !c.ticket ? "" : `, ticket #${c.ticket}`;
+  if (c.kind === "market") return { step: 2, tone: "ok", label: "Filled", detail: `${what} at ${c.fill_price != null ? c.fill_price.toFixed(digits) : "market"}${tk}${time}` };
+  if (c.kind === "pending") return { step: 2, tone: "ok", label: "Order placed", detail: `${what} ${c.order_type} at ${c.price?.toFixed(digits) ?? ""}${tk}${time}` };
+  if (c.kind === "close") return { step: 2, tone: "ok", label: "Closed", detail: `${ref}${c.fill_volume ? ` ${c.fill_volume}${venue === "Bybit" ? "" : " lots"}` : ""}${c.fill_price != null ? ` at ${c.fill_price.toFixed(digits)}` : ""}${time}` };
+  if (c.kind === "cancel") return { step: 2, tone: "ok", label: "Cancelled", detail: `Order ${ref}${time}` };
+  if (c.kind === "leverage") return { step: 2, tone: "ok", label: "Leverage set", detail: `${what}${time}` };
+  return { step: 2, tone: "ok", label: "Changed", detail: `${ref}${c.sl != null ? ` stop ${c.sl.toFixed(digits)}` : ""}${c.tp != null ? ` target ${c.tp.toFixed(digits)}` : ""}${time}` };
 }
 
 export const isBusy = (c: Command) => c.status === "queued" || c.status === "sent";
@@ -222,23 +232,40 @@ export const closedPips = (t: ClosedTrade): number | null =>
   pipsFor({ s: t.symbol, digits: t.digits ?? 5 }, t.side === "buy" ? t.price_close - t.price_open : t.price_open - t.price_close);
 
 /** Why a trade closed, in a few words. The magic number tells a close sent from J from one by another EA. */
-export function closeReason(t: Pick<ClosedTrade, "reason" | "magic">, jMagic = 770077): string {
+export function closeReason(t: Pick<ClosedTrade, "reason" | "magic">, jMagic = 770077, unit: Unit = "pips"): string {
   switch (t.reason) {
     case "sl": return "Stop hit";
     case "tp": return "Target hit";
-    case "stopout": return "Stop out";
-    case "manual": return "Closed in MT5";
+    case "stopout": return unit === "pct" ? "Liquidated" : "Stop out";
+    case "manual": return unit === "pct" ? "Closed on Bybit" : "Closed in MT5";
     case "expert": return t.magic === jMagic ? "Closed from J" : "Closed by an EA";
     default: return "Closed";
   }
 }
 
 /** Count and sum of a list of closed trades, in pips. A trade at exactly zero is neither a win nor a loss. */
-export function historyTotals(list: readonly ClosedTrade[]): { trades: number; wins: number; losses: number; pips: number } {
+export function historyTotals(list: readonly ClosedTrade[], unit: Unit = "pips"): { trades: number; wins: number; losses: number; pips: number } {
   let wins = 0, losses = 0, pips = 0;
-  for (const t of list) { const v = closedPips(t) ?? 0; pips += v; if (v > 0) wins++; else if (v < 0) losses++; }
-  return { trades: list.length, wins, losses, pips: Math.round(pips * 10) / 10 };
+  for (const t of list) { const v = closedMove(unit, t) ?? 0; pips += v; if (v > 0) wins++; else if (v < 0) losses++; }
+  return { trades: list.length, wins, losses, pips: unit === "pct" ? Math.round(pips * 100) / 100 : Math.round(pips * 10) / 10 };
 }
+
+/** How a move is shown: pips on MT5; on Bybit, where a pip means nothing across coins, percent of the price it is
+ *  measured from. Never money. */
+export type Unit = "pips" | "pct";
+/** A move of `distance` in price from `base`, in the unit of the account. */
+export function moveFor(unit: Unit, sym: Pick<SymbolInfo, "s" | "digits"> | undefined, base: number | null | undefined, distance: number | null | undefined): number | null {
+  if (unit === "pips") return pipsFor(sym, distance);
+  if (base == null || !(base > 0) || distance == null || !Number.isFinite(distance)) return null;
+  return Math.round((distance / base) * 10000) / 100;
+}
+export const fmtMove = (unit: Unit, v: number | null | undefined) =>
+  unit === "pips" ? fmtPips(v) : v == null ? "" : `${v > 0 ? "+" : v < 0 ? "-" : ""}${Math.abs(v).toFixed(2)}%`;
+/** a distance without its sign, e.g. "20.0 pips" or "1.25%" */
+export const fmtAway = (unit: Unit, v: number) => (unit === "pips" ? `${Math.abs(v).toFixed(1)} pips` : `${Math.abs(v).toFixed(2)}%`);
+/** The result of a closed trade in the unit of the account. */
+export const closedMove = (unit: Unit, t: ClosedTrade): number | null =>
+  unit === "pips" ? closedPips(t) : moveFor("pct", undefined, t.price_open, t.side === "buy" ? t.price_close - t.price_open : t.price_open - t.price_close);
 
 /** Is version `have` ("1.12") at least `need`? Compared part by part as numbers; an unknown version is not. */
 export function versionAtLeast(have: string | null | undefined, need: string): boolean {
@@ -330,9 +357,9 @@ export const pipSizeOf = (sym: Pick<SymbolInfo, "s" | "digits"> | undefined) => 
 /** What the long or short position box of an open trade says, in pips only: how far the target and the stop are from
  *  the entry, where the trade stands now, and reward over risk. A level on the wrong side of the entry (a stop already
  *  moved past it into profit) counts as no risk: the ratio is then left out. */
-export function positionFigures(side: "buy" | "sell", entry: number, sl: number | null, tp: number | null, now: number | null, pip: number) {
+export function positionFigures(side: "buy" | "sell", entry: number, sl: number | null, tp: number | null, now: number | null, pip: number, unit: Unit = "pips") {
   const dir = side === "buy" ? 1 : -1;
-  const p = (d: number) => (pip > 0 ? Math.round((d / pip) * 10) / 10 : null);
+  const p = (d: number) => (unit === "pct" ? moveFor("pct", undefined, entry, d) : pip > 0 ? Math.round((d / pip) * 10) / 10 : null);
   return {
     target: tp == null ? null : p((tp - entry) * dir),
     stop: sl == null ? null : p((entry - sl) * dir),

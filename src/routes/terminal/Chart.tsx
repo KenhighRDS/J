@@ -8,10 +8,10 @@ import {
 } from "lightweight-charts";
 import type { Bar, Pattern } from "../../lib/terminal/types";
 import { atr, bollinger, closes, ema, macd, rsi } from "../../lib/terminal/indicators";
-import { barTimeOf, fmtPips, fmtPrice, focusRange, indexOfTime, positionFigures, timeOfIndex } from "../../lib/terminal/math";
+import { barTimeOf, fmtMove, fmtPrice, focusRange, indexOfTime, positionFigures, timeOfIndex, type Unit } from "../../lib/terminal/math";
 
 export type ChartLine = {
-  id: string; price: number; tone: "entry" | "sl" | "tp" | "ghost" | "alert";
+  id: string; price: number; tone: "entry" | "sl" | "tp" | "ghost" | "alert" | "liq";
   /** short text on the handle or the axis, e.g. "Stop" */
   label: string;
   /** extra text after the price, e.g. "-104.20 USD" */
@@ -39,6 +39,8 @@ export type ChartPosition = {
   closeT?: number | null;
   /** one pip, in price */
   pip: number;
+  /** how the tags show distances: pips (MT5) or percent of the entry (Bybit) */
+  unit?: Unit;
   slLine?: string; tpLine?: string;
 };
 /** A stretch of time to bring into view. `n` changes when the same stretch is asked for again. */
@@ -50,7 +52,7 @@ export const INDICATORS = [
 export type IndicatorKey = (typeof INDICATORS)[number]["key"];
 
 const C = { bg: "#000000", grid: "#111113", border: "#232326", text: "#8e8e93", up: "#2fbf71", down: "#e5484d", chrome: "#bfc3c9", ema20: "#e8c468", ema50: "#6fa8ff", ema200: "#c58bff", band: "#5c6370" };
-const toneColor = { entry: C.chrome, sl: C.down, tp: C.up, ghost: "#8e8e93", alert: "#e8c468" } as const;
+const toneColor = { entry: C.chrome, sl: C.down, tp: C.up, ghost: "#8e8e93", alert: "#e8c468", liq: "#f0883e" } as const;
 
 /** What a layer drawn over the chart (drawings, a picture for sharing) needs from it. Positions are in CSS pixels
  *  from the top left corner of the chart box; times are bar times in seconds and may fall between two bars. */
@@ -232,13 +234,13 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
         if (sy != null) { g.fillStyle = ZONE.sl; g.fillRect(left, Math.min(ey, sy), right - left, Math.abs(sy - ey)); g.fillStyle = ZONE.slEdge; g.fillRect(left, sy - 0.5, right - left, 1); }
         // the stretch run: from the entry to the price now (or the close), up to the newest candle (or the close)
         const ny = q.now != null ? s.priceToCoordinate(q.now) : null, runRight = closed ? right : Math.min(right, Math.max(left, lastX));
-        const f = positionFigures(q.side, q.entry, sl, tp, q.now, q.pip);
+        const u = q.unit ?? "pips", f = positionFigures(q.side, q.entry, sl, tp, q.now, q.pip, u);
         if (ny != null && runRight - left > 1) { g.fillStyle = (f.result ?? 0) >= 0 ? ZONE.tpRun : ZONE.slRun; g.fillRect(left, Math.min(ey, ny), runRight - left, Math.abs(ny - ey)); }
         if (closed) continue;
         const cx = (left + right) / 2, gap = font + 4 * scale;
-        if (ty != null && f.target != null) tag(`Target ${fmtPips(f.target)}`, cx, ty + (ty < ey ? gap : -gap), C.up);
-        if (sy != null && f.stop != null) tag(`Stop ${fmtPips(-f.stop)}`, cx, sy + (sy > ey ? -gap : gap), C.down);
-        const mid = [q.side === "buy" ? "Long" : "Short", f.result != null ? fmtPips(f.result) : "", f.ratio != null ? `R:R ${f.ratio.toFixed(2)}` : ""].filter(Boolean).join("   ");
+        if (ty != null && f.target != null) tag(`Target ${fmtMove(u, f.target)}`, cx, ty + (ty < ey ? gap : -gap), C.up);
+        if (sy != null && f.stop != null) tag(`Stop ${fmtMove(u, -f.stop)}`, cx, sy + (sy > ey ? -gap : gap), C.down);
+        const mid = [q.side === "buy" ? "Long" : "Short", f.result != null ? fmtMove(u, f.result) : "", f.ratio != null ? `R:R ${f.ratio.toFixed(2)}` : ""].filter(Boolean).join("   ");
         tag(mid, cx, ey, f.result == null || f.result === 0 ? C.chrome : f.result > 0 ? C.up : C.down);
       }
     };
@@ -391,7 +393,7 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
     for (const l of lines) {
       seen.add(l.id);
       const price = moving && moving.id === l.id ? moving.price : l.price;
-      const opts = { price, color: toneColor[l.tone], lineWidth: wide(1), lineStyle: l.tone === "ghost" ? LineStyle.SparseDotted : l.tone === "entry" ? LineStyle.Solid : LineStyle.Dashed, axisLabelVisible: true, title: l.draggable || scale === 1 ? "" : l.label };
+      const opts = { price, color: toneColor[l.tone], lineWidth: wide(1), lineStyle: l.tone === "ghost" ? LineStyle.SparseDotted : l.tone === "entry" ? LineStyle.Solid : l.tone === "liq" ? LineStyle.LargeDashed : LineStyle.Dashed, axisLabelVisible: true, title: l.draggable || scale === 1 ? "" : l.label };
       const have = priceLines.current.get(l.id);
       if (have) have.applyOptions(opts); else priceLines.current.set(l.id, s.createPriceLine(opts));
     }

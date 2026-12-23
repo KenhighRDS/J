@@ -1,15 +1,21 @@
 // Dev-only: a pretend MT5 that lives in the browser, so the terminal can be clicked through without a broker.
 // Every price here is drawn by a seeded random walk (plus one hand-drawn head and shoulders). None of it is market data.
-import type { Account, Alert, Settings, TerminalApi, TerminalEvent, TerminalState, Tf } from "../../lib/terminal/api";
+import type { Account, Alert, Settings, TerminalApi, TerminalEvent, TerminalState, Tf, Venue, VenueInfo } from "../../lib/terminal/api";
 import type { Drawing } from "../../lib/terminal/draw";
 import { FX_PAIRS, type ClosedTrade, type Command, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
 import type { Bar } from "../../lib/terminal/types";
 
 const TF_SEC: Record<Tf, number> = { M1: 60, M5: 300, M15: 900, M30: 1800, H1: 3600, H4: 14400, D1: 86400, W1: 604800 };
-const SPECS: { s: string; digits: number; base: number; vol: number; tv: number }[] = [
+type Spec = { s: string; digits: number; base: number; vol: number; tv: number };
+const MT5_SPECS: Spec[] = [
   { s: "XAUUSD", digits: 2, base: 2400, vol: 0.0016, tv: 1 }, { s: "USDJPY.s", digits: 3, base: 155.2, vol: 0.0009, tv: 0.65 },
   { s: "EURUSD", digits: 5, base: 1.0832, vol: 0.0007, tv: 1 }, { s: "GBPUSD", digits: 5, base: 1.2715, vol: 0.0008, tv: 1 },
   { s: "US30", digits: 1, base: 39250, vol: 0.0011, tv: 0.1 }, { s: "NAS100", digits: 1, base: 18120, vol: 0.0014, tv: 0.1 },
+];
+// Bybit USDT perpetuals: one coin a contract, a tick of price worth the tick size in USDT per coin
+const CRYPTO: Spec[] = [
+  { s: "BTCUSDT", digits: 1, base: 61200, vol: 0.0035, tv: 0.1 }, { s: "ETHUSDT", digits: 2, base: 3050, vol: 0.0045, tv: 0.01 },
+  { s: "SOLUSDT", digits: 3, base: 142, vol: 0.006, tv: 0.001 }, { s: "XRPUSDT", digits: 4, base: 0.52, vol: 0.006, tv: 0.0001 },
 ];
 const rng = (seed: number) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
 const hash = (s: string) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
@@ -28,7 +34,7 @@ function fromSwings(swings: number[], legBars: number, digits: number, t0: numbe
 }
 
 function series(sym: string, tf: Tf, n: number, now: number): Bar[] {
-  const spec = SPECS.find((x) => x.s === sym)!, step = TF_SEC[tf], r = rng(hash(`${sym}|${tf}`)), t0 = Math.floor(now / step) * step - (n - 1) * step;
+  const spec = [...MT5_SPECS, ...CRYPTO].find((x) => x.s === sym)!, step = TF_SEC[tf], r = rng(hash(`${sym}|${tf}`)), t0 = Math.floor(now / step) * step - (n - 1) * step;
   if (sym === "GBPUSD" && tf === "H1") {   // the drawn one: a run up, left shoulder, head, right shoulder, still above its neckline
     const b = spec.base, u = b * 0.004;
     const sw = [b - 6 * u, b - 2 * u, b - 3.2 * u, b + 0.2 * u, b - 1.4 * u, b + 2.2 * u, b - 1.3 * u, b + 0.3 * u, b - 0.6 * u];
@@ -49,36 +55,59 @@ function series(sym: string, tf: Tf, n: number, now: number): Bar[] {
 
 export type SimMode = "live" | "fresh" | "viewer" | "offline" | "empty";
 
-export function makeSim(mode: SimMode = "live"): TerminalApi {
+/** The preview's two accounts, MT5 and Bybit, behind one switch like the real page. */
+export function makeSim(mode: SimMode = "live", first: Venue = "mt5"): TerminalApi {
+  const sims = { mt5: makeVenueSim(mode, "mt5"), bybit: makeVenueSim(mode, "bybit") };
+  let venue: Venue = first;
+  const info = (v: Venue): VenueInfo => ({ own: mode !== "fresh" && mode !== "viewer", house: false, online: mode !== "offline", ea_version: v === "bybit" ? "1.20" : "1.13" });
+  // every call goes to the account the page is on, as the database's own functions do
+  const route = Object.fromEntries(Object.keys(sims.mt5).map((k) => [k, (...a: unknown[]) => (sims[venue] as unknown as Record<string, (...x: unknown[]) => unknown>)[k](...a)]));
+  return {
+    ...(route as unknown as TerminalApi),
+    venues: async () => ({ venue, mt5: info("mt5"), bybit: info("bybit") }),
+    useVenue: async (v: Venue) => { venue = v; return null; },
+  };
+}
+
+function makeVenueSim(mode: SimMode, venue: Venue): TerminalApi {
+  const bybit = venue === "bybit", SPECS = bybit ? CRYPTO : MT5_SPECS;
   const now0 = Math.floor(Date.now() / 1000), live = rng(now0);
   const cache = new Map<string, Bar[]>();
   const barsOf = (s: string, tf: Tf) => { const k = `${s}|${tf}`; let b = cache.get(k); if (!b) { b = series(s, tf, 600, now0); cache.set(k, b); } return b; };
   const price = new Map<string, number>(SPECS.map((x) => [x.s, barsOf(x.s, "H1")[599].c]));
   let linked = mode !== "fresh", watch = mode === "empty" ? [] : SPECS.map((x) => x.s), seq = 5550, evId = 1;
-  const settings: Settings = { trading_enabled: mode !== "empty", max_lot: 1, max_positions: 8, daily_loss_limit: 500, trail_enabled: true, trail_scope: "manual", trail_atr_period: 14, trail_atr_tf: "H1", trail_atr_mult: 2, trail_start_atr: 1, trail_step_atr: 0.25 };
+  const settings: Settings = { trading_enabled: mode !== "empty", max_lot: 1, max_positions: 8, daily_loss_limit: 500, trail_enabled: true, trail_scope: "manual", trail_atr_period: 14, trail_atr_tf: "H1", trail_atr_mult: 2, trail_start_atr: 1, trail_step_atr: 0.25, max_value: 5000 };
   const account: Account = { login: "50012345", server: "Demo-Server", company: "Simulated broker", currency: "USD", balance: 10000, equity: 10000, margin: 0, margin_free: 10000, leverage: 100, trade_allowed: true, hedging: true, ea_version: "1.12", house: true };
-  const xau = price.get("XAUUSD")!, jpy = price.get("USDJPY.s")!;
-  const positions: Position[] = mode === "empty" ? [] : [
+  if (bybit) Object.assign(account, { login: "bybit-1048576", server: "Bybit", company: "Bybit", currency: "USDT", balance: 2500, equity: 2500, margin: 0, margin_free: 2500, leverage: 0, hedging: false, ea_version: "1.20", house: false });
+  const xau = price.get(bybit ? "BTCUSDT" : "XAUUSD")!, jpy = price.get(bybit ? "ETHUSDT" : "USDJPY.s")!;
+  const positions: Position[] = mode === "empty" ? [] : bybit ? [
+    { ticket: 7340021, symbol: "BTCUSDT", side: "buy", volume: 0.012, price_open: +(xau * 0.994).toFixed(1), sl: +(xau * 0.982).toFixed(1), tp: +(xau * 1.024).toFixed(1), price_current: xau, profit: 0, swap: 0, magic: 0, comment: "", opened_at: now0 - 5400, liq: +(xau * 0.994 * 0.979).toFixed(1) },
+    { ticket: 7340022, symbol: "ETHUSDT", side: "sell", volume: 0.3, price_open: +(jpy * 1.006).toFixed(2), sl: +(jpy * 1.021).toFixed(2), tp: null, price_current: jpy, profit: 0, swap: 0, magic: 0, comment: "", opened_at: now0 - 9000, liq: +(jpy * 1.006 * 1.045).toFixed(2) },
+  ] : [
     { ticket: 5541, symbol: "XAUUSD", side: "buy", volume: 0.2, price_open: +(xau - 6.4).toFixed(2), sl: +(xau - 15).toFixed(2), tp: +(xau + 22).toFixed(2), price_current: xau, profit: 0, swap: -0.8, magic: 0, comment: "", opened_at: now0 - 5400 },
     { ticket: 5538, symbol: "USDJPY.s", side: "sell", volume: 0.5, price_open: +(jpy + 0.21).toFixed(3), sl: +(jpy + 0.62).toFixed(3), tp: null, price_current: jpy, profit: 0, swap: 0, magic: 20251, comment: "JARVIS", opened_at: now0 - 9000 },
   ];
-  const orders: PendingOrder[] = mode === "empty" ? [] : [{ ticket: 5547, symbol: "XAUUSD", type: "buy_limit", volume: 0.1, price: +(xau - 11).toFixed(2), sl: +(xau - 19).toFixed(2), tp: +(xau + 9).toFixed(2), magic: 770077, comment: "J:1c0ffee1", placed_at: now0 - 1200 }];
-  const commands: Command[] = []; const events: TerminalEvent[] = mode === "empty" ? [] : [{ id: evId++, at: new Date(Date.now() - 240000).toISOString(), kind: "trail", body: `Stop trailed: BUY XAUUSD #5541 to ${(xau - 15).toFixed(2)}` }];
+  const orders: PendingOrder[] = mode === "empty" ? [] : bybit ? [{ ticket: 7340030, symbol: "BTCUSDT", type: "buy_limit", volume: 0.01, price: +(xau * 0.985).toFixed(1), sl: +(xau * 0.972).toFixed(1), tp: +(xau * 1.01).toFixed(1), magic: 0, comment: "", placed_at: now0 - 1200 }] : [{ ticket: 5547, symbol: "XAUUSD", type: "buy_limit", volume: 0.1, price: +(xau - 11).toFixed(2), sl: +(xau - 19).toFixed(2), tp: +(xau + 9).toFixed(2), magic: 770077, comment: "J:1c0ffee1", placed_at: now0 - 1200 }];
+  const commands: Command[] = []; const events: TerminalEvent[] = mode === "empty" || bybit ? [] : [{ id: evId++, at: new Date(Date.now() - 240000).toISOString(), kind: "trail", body: `Stop trailed: BUY XAUUSD #5541 to ${(xau - 15).toFixed(2)}` }];
   const specOf = (s: string) => SPECS.find((x) => x.s === s)!;
   // closed trades, laid on the hourly candles so their marks sit on real bars: [symbol, bars back at open, bars held, side, how it closed]
   let dealId = 88100;
-  const closed: ClosedTrade[] = mode === "empty" || mode === "viewer" ? [] : ([
+  const closed: ClosedTrade[] = mode === "empty" || mode === "viewer" ? [] : (bybit ? [
+    ["BTCUSDT", 150, 14, "buy", "tp"], ["ETHUSDT", 118, 9, "sell", "sl"], ["SOLUSDT", 96, 20, "buy", "manual"], ["BTCUSDT", 74, 11, "buy", "sl"],
+    ["ETHUSDT", 60, 6, "sell", "tp"], ["BTCUSDT", 44, 16, "sell", "manual"], ["SOLUSDT", 30, 5, "buy", "tp"], ["BTCUSDT", 20, 7, "buy", "manual"],
+  ] as const : [
     ["XAUUSD", 150, 14, "buy", "tp"], ["XAUUSD", 118, 9, "sell", "sl"], ["EURUSD", 96, 20, "buy", "manual"], ["XAUUSD", 74, 11, "buy", "sl"],
     ["USDJPY.s", 60, 6, "sell", "tp"], ["XAUUSD", 44, 16, "sell", "expert"], ["GBPUSD", 30, 5, "buy", "tp"], ["XAUUSD", 20, 7, "buy", "manual"],
   ] as const).map(([sym, back, held, side, reason]) => {
     const b = barsOf(sym, "H1"), a = b[599 - back], z = b[599 - back + held], d = specOf(sym).digits;
     // a stop only ever closes at a loss here and a target at a gain: the label follows the drawn prices
     const won = side === "buy" ? z.c > a.c : z.c < a.c, why = reason === "tp" || reason === "sl" ? (won ? "tp" : "sl") : reason;
-    return { deal: dealId++, position_id: dealId + 4000, symbol: sym, side, volume: sym === "XAUUSD" ? 0.2 : 0.5, price_open: a.c, price_close: z.c, opened_at: a.t + 1500, closed_at: z.t + 900, closed_msc: (z.t + 900) * 1000,
+    return { deal: dealId++, position_id: dealId + 4000, symbol: sym, side, volume: bybit ? (sym === "BTCUSDT" ? 0.01 : sym === "ETHUSDT" ? 0.2 : 4) : sym === "XAUUSD" ? 0.2 : 0.5, price_open: a.c, price_close: z.c, opened_at: a.t + 1500, closed_at: z.t + 900, closed_msc: (z.t + 900) * 1000,
       sl: why === "sl" ? z.c : null, tp: why === "tp" ? z.c : null, reason: why, magic: why === "expert" ? 770077 : 0, comment: "", digits: d };
   });
-  const info = (s: string): SymbolInfo => { const sp = specOf(s), p = price.get(s)!, pt = 1 / 10 ** sp.digits, spread = pt * (s === "XAUUSD" ? 30 : 12);
-    return { s, digits: sp.digits, point: pt, tick_size: pt, tick_value: sp.tv, contract: 100, vol_min: 0.01, vol_max: 100, vol_step: 0.01, stops: 0, bid: +p.toFixed(sp.digits), ask: +(p + spread).toFixed(sp.digits), qt: Math.floor(Date.now() / 1000), live: mode !== "offline" }; };
+  const info = (s: string): SymbolInfo => { const sp = specOf(s), p = price.get(s)!, pt = 1 / 10 ** sp.digits, spread = pt * (s === "XAUUSD" ? 30 : bybit ? 1 : 12);
+    const lot = bybit ? (s === "BTCUSDT" ? 0.001 : s === "ETHUSDT" ? 0.01 : s === "SOLUSDT" ? 0.1 : 1) : 0.01;
+    return { s, digits: sp.digits, point: pt, tick_size: pt, tick_value: sp.tv, contract: bybit ? 1 : 100, vol_min: lot, vol_max: bybit ? lot * 100000 : 100, vol_step: lot, stops: 0, bid: +p.toFixed(sp.digits), ask: +(p + spread).toFixed(sp.digits), qt: Math.floor(Date.now() / 1000), live: mode !== "offline" }; };
   const pl = (p: Position) => { const i = info(p.symbol), cur = p.side === "buy" ? i.bid! : i.ask!; p.price_current = cur; p.profit = +(((p.side === "buy" ? cur - p.price_open : p.price_open - cur) / i.tick_size!) * i.tick_value! * p.volume).toFixed(2); };
 
   const tickAll = () => {
@@ -104,7 +133,7 @@ export function makeSim(mode: SimMode = "live"): TerminalApi {
         const fill = c.side === "buy" ? i.ask! : i.bid!;
         if (c.sl != null && Math.abs(fill - c.sl) < i.tick_size! * 20) { c.status = "rejected"; c.retcode = 10016; c.message = "Invalid stops"; continue; }
         c.ticket = ++seq; c.fill_price = fill; c.fill_volume = c.volume;
-        positions.unshift({ ticket: c.ticket, symbol: c.symbol!, side: c.side!, volume: c.volume!, price_open: fill, sl: c.sl, tp: c.tp, price_current: fill, profit: 0, swap: 0, magic: 770077, comment: `J:${c.id.slice(0, 8)}`, opened_at: Math.floor(t / 1000) });
+        positions.unshift({ ticket: c.ticket, symbol: c.symbol!, side: c.side!, volume: c.volume!, price_open: fill, sl: c.sl, tp: c.tp, price_current: fill, profit: 0, swap: 0, liq: bybit ? +(fill * (c.side === "buy" ? 0.905 : 1.095)).toFixed(i.digits ?? 2) : undefined, magic: 770077, comment: `J:${c.id.slice(0, 8)}`, opened_at: Math.floor(t / 1000) });
       } else if (c.kind === "pending") {
         c.ticket = ++seq;
         orders.unshift({ ticket: c.ticket, symbol: c.symbol!, type: `${c.side}_${c.order_type}`, volume: c.volume!, price: c.price!, sl: c.sl, tp: c.tp, magic: 770077, comment: `J:${c.id.slice(0, 8)}`, placed_at: Math.floor(t / 1000) });
@@ -123,6 +152,8 @@ export function makeSim(mode: SimMode = "live"): TerminalApi {
           sl: p.sl, tp: p.tp, reason: "expert", magic: 770077, comment: "", digits: specOf(p.symbol).digits });
         c.fill_price = p.price_current; c.fill_volume = vol; account.balance = +(account.balance! + (p.profit ?? 0) * (vol / p.volume)).toFixed(2);
         if (vol >= p.volume - 1e-9) positions.splice(k, 1); else p.volume = +(p.volume - vol).toFixed(2);
+      } else if (c.kind === "leverage") {
+        c.message = `Leverage ${c.volume}x`;
       } else if (c.kind === "cancel") {
         const k = orders.findIndex((x) => x.ticket === c.ticket); if (k >= 0) orders.splice(k, 1);
       }
@@ -151,6 +182,7 @@ export function makeSim(mode: SimMode = "live"): TerminalApi {
     candles: async (symbol, tf, count = 500) => { await pause(250); return { pending: false, bars: specOf(symbol) ? barsOf(symbol, tf).slice(-count).map((b) => ({ ...b })) : [] }; },
     // a broker lists far more than is watched: the pairs, metals and oil are there to try "Add all FX pairs, gold and oil"
     marketWatch: async () => {
+      if (bybit) { const names = [...SPECS.map((x) => x.s), "DOGEUSDT", "ADAUSDT", "AVAXUSDT", "LINKUSDT", "BNBUSDT", "BTCUSDT-26DEC25", "ETHUSDT-26DEC25"]; return { names, folders: names.map((n) => (n.includes("-") ? "Crypto/Futures" : "Crypto/Perpetuals")) }; }
       const names = [...new Set([...SPECS.map((x) => x.s), ...FX_PAIRS, "XAGUSD", "USOIL", "UKOIL", "GER40", "US500", "BTCUSD", "ETHUSD", "SOLUSD", "XRPUSD", "AAPL", "NVDA", "TSLA"])];
       const folder = (s: string) => /^(XAU|XAG)/.test(s) ? "Metals" : /OIL/.test(s) ? "Energies" : /^(GER40|US500|US30|NAS100)/.test(s) ? "Indices"
         : /^(BTC|ETH|SOL|XRP)/.test(s) ? "Crypto" : /^[A-Z]{6}(\.|$)/.test(s) ? (/^(EUR|GBP|AUD|NZD)USD|^USD(JPY|CHF|CAD)/.test(s) ? "Forex/Majors" : "Forex/Crosses") : "Stocks/US";
@@ -162,7 +194,8 @@ export function makeSim(mode: SimMode = "live"): TerminalApi {
     unlink: async () => { linked = false; return null; },
     order: async (a) => {
       if (!settings.trading_enabled) throw new Error("Trading from J is switched off.");
-      if (a.lots > settings.max_lot) throw new Error(`Above your limit of ${settings.max_lot} lots per order.`);
+      if (bybit) { const i = info(a.symbol), v = a.lots * (a.price ?? (a.side === "buy" ? i.ask! : i.bid!)); if (v > settings.max_value!) throw new Error(`Above your limit of ${settings.max_value} USDT per order.`); }
+      else if (a.lots > settings.max_lot) throw new Error(`Above your limit of ${settings.max_lot} lots per order.`);
       return add({ kind: a.type === "market" ? "market" : "pending", symbol: a.symbol, side: a.side, order_type: a.type, volume: a.lots, price: a.price, sl: a.sl, tp: a.tp });
     },
     modify: async (ticket, sl, tp, price = null) => { const p = positions.find((x) => x.ticket === ticket) ?? orders.find((x) => x.ticket === ticket); return add({ kind: "modify", ticket, symbol: p?.symbol ?? null, sl, tp, price }); },
@@ -189,6 +222,9 @@ export function makeSim(mode: SimMode = "live"): TerminalApi {
     },
     alertMove: async (id, price) => { const a = alerts.find((x) => x.id === id), bid = a ? info(a.symbol)?.bid : null; if (a && bid != null) Object.assign(a, { price, side: price > bid ? "above" : "below", status: "active", fired_at: null, fired_price: null }); return null; },
     alertRemove: async (id) => { const k = alerts.findIndex((x) => x.id === id); if (k >= 0) alerts.splice(k, 1); return null; },
+    leverage: async (symbol, leverage) => { if (!bybit) throw new Error("Leverage is set in MT5, not from J."); return add({ kind: "leverage", symbol, volume: leverage }); },
+    venues: async () => { throw new Error("routed by makeSim"); },
+    useVenue: async () => null,
     patternWatch: async (tfs, members) => { patternTfs = tfs.slice(); patternMembers = members; return null; },
     history: async (limit = 200, before = null) => { await pause(120); return closed.filter((t) => before == null || t.closed_msc < before).sort((a, b) => b.closed_msc - a.closed_msc).slice(0, limit).map((t) => ({ ...t })); },
     notices: async () => alerts.filter((a) => a.status === "fired").map((a, i) => ({ id: i + 1, kind: "price" as const, symbol: a.symbol, tf: null, title: `${a.symbol} is ${a.side === "above" ? "up" : "down"} at ${a.price}`, body: `${a.note ? `${a.note}. ` : ""}Price now ${a.fired_price}.`, at: a.fired_at! })),

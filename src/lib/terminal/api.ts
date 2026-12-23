@@ -12,8 +12,12 @@ export type Account = {
   login: string | null; server: string | null; company: string | null; currency: string | null; balance: number | null; equity: number | null;
   margin: number | null; margin_free: number | null; leverage: number | null; trade_allowed: boolean | null; hedging: boolean | null; ea_version: string | null; house: boolean;
 };
+/** The account the terminal works on: the MT5 (J_Terminal EA) or Bybit's USDT futures (J_Bybit EA). */
+export type Venue = "mt5" | "bybit";
+export type VenueInfo = { own: boolean; house: boolean; online: boolean; ea_version: string | null };
+export type Venues = { venue: Venue; mt5: VenueInfo; bybit: VenueInfo };
 export type Settings = {
-  trading_enabled: boolean; max_lot: number; max_positions: number; daily_loss_limit: number;
+  trading_enabled: boolean; max_lot: number; max_value?: number; max_positions: number; daily_loss_limit: number;
   trail_enabled: boolean; trail_scope: "manual" | "all"; trail_atr_period: number; trail_atr_tf: string; trail_atr_mult: number; trail_start_atr: number; trail_step_atr: number;
 };
 export type TerminalEvent = { id: number; at: string; kind: string; body: string };
@@ -69,6 +73,11 @@ export const api = {
   notices: () => rpc<Notice[]>("terminal_notices_list"),
   /** closed trades of the linked MT5 account, newest first; `before` (a close time in ms) asks for older ones */
   history: (limit = 200, before: number | null = null) => rpc<ClosedTrade[]>("terminal_history", { p_limit: limit, p_before: before }),
+  /** which account the page is on, and which are linked */
+  venues: () => rpc<Venues>("terminal_venues"),
+  useVenue: (venue: Venue) => rpc<null>("terminal_use", { p_venue: venue }),
+  /** Bybit: leverage of a contract, both sides */
+  leverage: (symbol: string, leverage: number) => rpc<string>("terminal_leverage", { p_symbol: symbol, p_leverage: leverage }),
 };
 /** The first EA version that uploads the trade history. */
 export const HISTORY_EA = "1.12";
