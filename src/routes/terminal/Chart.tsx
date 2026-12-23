@@ -27,13 +27,16 @@ export type ChartTrade = {
   text?: string;
   tone?: "up" | "down" | "flat";
 };
-/** An open trade drawn as a long or short position box: green from the entry to the target, red from the entry to the
- *  stop, from the candle it opened on to the right edge, with the stretch it has run so far shaded darker. `slLine` and
+/** A trade drawn as a long or short position box: green from the entry to the target, red from the entry to the stop,
+ *  from the candle it opened on to `BOX_AHEAD` bars past the newest candle (open) or to the candle it closed on
+ *  (closed), with the stretch it has run shaded deeper. `slLine` and
  *  `tpLine` name its draggable lines, so the box follows a level while it is being dragged. Pips only, never money. */
 export type ChartPosition = {
   id: string; side: "buy" | "sell"; openT: number | null; entry: number; sl: number | null; tp: number | null;
-  /** the price the trade would close at now */
+  /** the price the trade would close at now, or closed at */
   now: number | null;
+  /** set once the trade is closed: the box ends on this candle and carries no tags (the close mark has the result) */
+  closeT?: number | null;
   /** one pip, in price */
   pip: number;
   slLine?: string; tpLine?: string;
@@ -96,7 +99,9 @@ type Props = {
 
 const NO_TRADES: ChartTrade[] = [];
 const NO_POSITIONS: ChartPosition[] = [];
-const ZONE = { tp: "rgba(47,191,113,0.15)", sl: "rgba(229,72,77,0.15)", tpRun: "rgba(47,191,113,0.30)", slRun: "rgba(229,72,77,0.30)" };
+const ZONE = { tp: "rgba(47,191,113,0.26)", sl: "rgba(229,72,77,0.24)", tpRun: "rgba(47,191,113,0.42)", slRun: "rgba(229,72,77,0.40)", tpEdge: "rgba(47,191,113,0.9)", slEdge: "rgba(229,72,77,0.9)" };
+/** how many bars an open trade's box reaches past the newest candle */
+const BOX_AHEAD = 12;
 const HS_LABEL = ["Shoulder", "", "Head", "", "Shoulder"];
 
 export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, message, view, range, focus, trades = NO_TRADES, positions = NO_POSITIONS, scale = 1, children }: Props) {
@@ -198,7 +203,7 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
       const m = movingRef.current, level = (id: string | undefined, p: number | null) => (m && id && m.id === id ? m.price : p);
       const items = b.length && x0 != null && x1 != null && x1 !== x0 ? list.map((q) => ({ q, sl: level(q.slLine, q.sl), tp: level(q.tpLine, q.tp) })) : [];
       const w = ts.width(), h = c.panes()[0]?.getHeight() ?? 0, dpr = window.devicePixelRatio || 1;
-      const key = items.length ? `${x0!.toFixed(1)}|${x1!.toFixed(2)}|${s.priceToCoordinate(b[b.length - 1].c)?.toFixed(1)}|${s.priceToCoordinate(b[b.length - 1].c * 1.01)?.toFixed(1)}|${w}|${h}|${dpr}|${b.length}|${items.map((i) => `${i.q.id}:${i.q.openT}:${i.q.entry}:${i.sl}:${i.tp}:${i.q.now}`).join(",")}` : "";
+      const key = items.length ? `${x0!.toFixed(1)}|${x1!.toFixed(2)}|${s.priceToCoordinate(b[b.length - 1].c)?.toFixed(1)}|${s.priceToCoordinate(b[b.length - 1].c * 1.01)?.toFixed(1)}|${w}|${h}|${dpr}|${b.length}|${items.map((i) => `${i.q.id}:${i.q.openT}:${i.q.closeT}:${i.q.entry}:${i.sl}:${i.tp}:${i.q.now}`).join(",")}` : "";
       if (key === painted) return;
       painted = key;
       const W = Math.round(w * dpr), H = Math.round(h * dpr);
@@ -217,16 +222,19 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
       };
       for (const { q, sl, tp } of items) {
         const ey = s.priceToCoordinate(q.entry); if (ey == null) continue;
-        const start = q.openT != null && q.openT >= b[0].t ? x0! + indexOfTime(b, q.openT) * dx : 0;
-        const left = Math.max(0, start), right = w;
+        const closed = q.closeT != null, at = (t: number) => x0! + indexOfTime(b, barTimeOf(b, t) ?? t) * dx;
+        const start = q.openT != null && q.openT >= b[0].t ? at(q.openT) : 0;
+        const end = closed ? at(q.closeT!) : lastX + BOX_AHEAD * dx;
+        const left = Math.max(0, start), right = Math.min(w, end);
         if (right - left < 2) continue;
         const ty = tp != null ? s.priceToCoordinate(tp) : null, sy = sl != null ? s.priceToCoordinate(sl) : null;
-        if (ty != null) { g.fillStyle = ZONE.tp; g.fillRect(left, Math.min(ey, ty), right - left, Math.abs(ty - ey)); }
-        if (sy != null) { g.fillStyle = ZONE.sl; g.fillRect(left, Math.min(ey, sy), right - left, Math.abs(sy - ey)); }
-        // the stretch run so far: from the entry to the price now, up to the newest candle
-        const ny = q.now != null ? s.priceToCoordinate(q.now) : null, runRight = Math.min(right, Math.max(left, lastX));
+        if (ty != null) { g.fillStyle = ZONE.tp; g.fillRect(left, Math.min(ey, ty), right - left, Math.abs(ty - ey)); g.fillStyle = ZONE.tpEdge; g.fillRect(left, ty - 0.5, right - left, 1); }
+        if (sy != null) { g.fillStyle = ZONE.sl; g.fillRect(left, Math.min(ey, sy), right - left, Math.abs(sy - ey)); g.fillStyle = ZONE.slEdge; g.fillRect(left, sy - 0.5, right - left, 1); }
+        // the stretch run: from the entry to the price now (or the close), up to the newest candle (or the close)
+        const ny = q.now != null ? s.priceToCoordinate(q.now) : null, runRight = closed ? right : Math.min(right, Math.max(left, lastX));
         const f = positionFigures(q.side, q.entry, sl, tp, q.now, q.pip);
         if (ny != null && runRight - left > 1) { g.fillStyle = (f.result ?? 0) >= 0 ? ZONE.tpRun : ZONE.slRun; g.fillRect(left, Math.min(ey, ny), runRight - left, Math.abs(ny - ey)); }
+        if (closed) continue;
         const cx = (left + right) / 2, gap = font + 4 * scale;
         if (ty != null && f.target != null) tag(`Target ${fmtPips(f.target)}`, cx, ty + (ty < ey ? gap : -gap), C.up);
         if (sy != null && f.stop != null) tag(`Stop ${fmtPips(-f.stop)}`, cx, sy + (sy > ey ? -gap : gap), C.down);
@@ -359,19 +367,15 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tradesKey, barsKey]);
 
-  // room on the right for the position box of a young trade: it reaches into the empty space past the newest candle,
-  // as a drawn long or short position does. Only while the chart is at the newest candles, so it never pulls a chart
+  // room on the right for the box of an open trade: it reaches BOX_AHEAD bars into the empty space past the newest
+  // candle, as a drawn long or short position does. Only while the chart is at the newest candles, so it never pulls a chart
   // that was scrolled back into history.
   const offset = useRef(8);
-  const roomKey = positions.map((p) => `${p.id}:${p.openT}`).join(",");
+  const roomKey = positions.some((p) => p.closeT == null) ? "open" : "";
   useEffect(() => {
     const c = chart.current; if (!c || !bars.length || range) return;
-    let need = 8;
-    for (const p of positions) {
-      if (p.openT == null || p.openT < bars[0].t) continue;
-      const since = bars.length - 1 - indexOfTime(bars, p.openT);
-      need = Math.max(need, Math.min(30, Math.ceil(26 - since)));
-    }
+    const need0 = positions.some((p) => p.closeT == null) ? BOX_AHEAD + 4 : 8;
+    let need = need0;
     const ts = c.timeScale(), spacing = ts.options().barSpacing;
     if (spacing > 0) need = Math.max(8, Math.min(need, Math.floor((ts.width() * 0.32) / spacing)));   // a third of the width at most: a phone keeps its candles
     if (need === offset.current || Math.abs(ts.scrollPosition() - offset.current) > 1) return;

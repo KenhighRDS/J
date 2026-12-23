@@ -433,14 +433,22 @@ export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; pr
     return out;
   }), [cells, count, positions, history, histMarks, focus?.deal]);
 
-  // every open trade, whether J, MT5 or another EA opened it, drawn as a long or short position box
+  // every open trade, whether J, MT5 or another EA opened it, drawn as a long or short position box, and the closed
+  // trades on the chart likewise
   const cellPositions = useMemo<ChartPosition[][]>(() => cells.slice(0, count).map((cell) => {
     const s = cell.symbol, q = symbols.find((x) => x.s === s), pip = pipSizeOf(q ?? (s ? { s, digits: null } : undefined));
-    return s ? positions.filter((p) => p.symbol === s).map((p) => ({
+    if (!s) return [];
+    const out: ChartPosition[] = positions.filter((p) => p.symbol === s).map((p) => ({
       id: `p${p.ticket}`, side: p.side, openT: p.opened_at, entry: p.price_open, sl: p.sl, tp: p.tp, pip,
       now: p.price_current ?? (p.side === "buy" ? q?.bid : q?.ask) ?? null, slLine: `pos:${p.ticket}:sl`, tpLine: `pos:${p.ticket}:tp`,
-    })) : [];
-  }), [cells, count, positions, symbols]);
+    }));
+    // closed trades shown on the chart (History switch, or the one picked in History) end their box on the closing candle
+    if (histMarks || focus?.deal != null) {
+      for (const t of (history ?? []).filter((x) => x.symbol === s && (histMarks || x.deal === focus?.deal) && (x.sl != null || x.tp != null)).slice(0, 40))
+        out.push({ id: `h${t.deal}`, side: t.side, openT: t.opened_at, closeT: t.closed_at, entry: t.price_open, sl: t.sl, tp: t.tp, now: t.price_close, pip: pipSizeOf({ s: t.symbol, digits: t.digits ?? 5 }) });
+    }
+    return out;
+  }), [cells, count, positions, symbols, history, histMarks, focus?.deal]);
 
   const onMove = (s: string | null) => (id: string, price: number) => {
     const [kind, ref, part] = id.split(":"), p = snapPrice(price, symbols.find((x) => x.s === s));

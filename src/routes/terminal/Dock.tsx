@@ -5,7 +5,8 @@ import type { TerminalEvent } from "../../lib/terminal/api";
 
 const th = "whitespace-nowrap px-3 py-2 text-left text-[12px] font-normal text-muted";
 const td = "whitespace-nowrap px-3 py-2 font-mono text-[13px] tabular";
-const smallBtn = "focus-ring h-8 rounded-[9px] border border-border px-2.5 text-[12px] text-text hover:bg-surface-2 disabled:opacity-40";
+const btnBase = "focus-ring h-8 rounded-[9px] border px-2.5 text-[12px] disabled:opacity-40";
+const smallBtn = `${btnBase} border-border text-text hover:bg-surface-2`;
 
 /** A button that asks once more before it acts. The second press must come within 4 seconds. */
 function Confirm({ label, confirm, onGo, disabled, danger }: { label: string; confirm: string; onGo: () => void; disabled?: boolean; danger?: boolean }) {
@@ -13,7 +14,8 @@ function Confirm({ label, confirm, onGo, disabled, danger }: { label: string; co
   useEffect(() => { if (!armed) return; const t = setTimeout(() => setArmed(false), 4000); return () => clearTimeout(t); }, [armed]);
   return (
     <button type="button" disabled={disabled} onClick={() => { if (armed) { setArmed(false); onGo(); } else setArmed(true); }}
-      className={`${smallBtn} ${armed ? "border-text bg-text text-black hover:bg-text" : danger ? "text-sell" : ""}`}>{armed ? confirm : label}</button>
+      className={armed ? `${btnBase} font-semibold text-black ${danger ? "border-sell bg-sell" : "border-text bg-text"}`
+        : danger ? `${btnBase} border-border text-sell hover:bg-surface-2` : smallBtn}>{armed ? confirm : label}</button>
   );
 }
 

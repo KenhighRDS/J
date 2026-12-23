@@ -131,13 +131,14 @@ Every open trade and pending order of the chart's symbol is drawn without openin
 Labels of lines that sit close together stand side by side.
 
 Every open trade, whether opened from J, by hand in MT5 or by another EA, is also drawn as a long or short position box,
-as the position tools of a charting app draw it: green from the entry to the target, red from the entry to the stop, from
-the candle the trade opened on to the right edge of the chart. The stretch the price has run so far is shaded darker, green
-while the trade is ahead and red while it is behind. Tags in the box give the target and the stop in pips, and on the
-entry the side, the result so far in pips and the reward-to-risk ratio. Drag the stop or the target and the box follows. A
-trade opened a few candles ago gets room to the right of the newest candle so its box can be read (at most a third of the
-chart's width, and only while the chart shows the newest candles). A trade with no stop or no target has only the half it
-has. The boxes are not in shared pictures. Closed trades can be taken off the charts with the switch in the History tab.
+as the position tools of a charting app draw it: green from the entry to the target, red from the entry to the stop, with
+a solid edge at each level, from the candle the trade opened on to 12 bars past the newest candle (the chart keeps that
+room free on the right while a trade is open, at most a third of its width, and only while it shows the newest candles).
+The stretch the price has run so far is shaded deeper, green while the trade is ahead and red while it is behind. Tags in
+the box give the target and the stop in pips, and on the entry the side, the result so far in pips and the reward-to-risk
+ratio. Drag the stop or the target and the box follows. A trade with no stop or no target has only the half it has.
+Closed trades shown on the chart (the History switch, or one picked in History) get the same box, ending on the candle
+they closed on, without tags: their close mark already gives the result. The boxes are not in shared pictures. Closed trades can be taken off the charts with the switch in the History tab.
 
 ## Trade history
 
