@@ -8,8 +8,7 @@ beside their MT5 link.
 #### Scenario: Linking
 - **WHEN** the owner makes a Bybit connection code, attaches J_Bybit with the code and a trade-only API key, and allows
   `https://api.bybit.com` for WebRequest
-- **THEN** the terminal's account switch shows "Bybit online" with the USDT balance as a percentage-only display and
-  lists Bybit's USDT perpetuals in the symbol picker
+- **THEN** the terminal's account switch shows "Bybit online" (no balance on screen) and lists Bybit's USDT perpetuals in the symbol picker
 
 #### Scenario: Key refused
 - **WHEN** Bybit refuses the key (wrong IP, expired, no trade permission)
