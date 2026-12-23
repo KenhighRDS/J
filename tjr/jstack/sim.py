@@ -30,7 +30,7 @@ COSTS = {
     **{ix: {"comm": 0.00002, "slip": 0.00002} for ix in ("USA30IDXUSD", "USATECHIDXUSD", "DEUIDXEUR")},
     "LIGHTCMDUSD": {"comm": 0.00004, "slip": 0.00003},
     # Bybit perpetuals: 0.055% taker fee each way (a stop entry and a stop exit both take)
-    **{c: {"comm": 0.0011, "slip": 0.0002} for c in ("BTCUSD", "ETHUSD")},
+    **{c: {"comm": 0.0011, "slip": 0.0002} for c in ("BTCUSD", "ETHUSD", "ETHUSDT", "BTCUSDT")},
 }
 
 
@@ -63,7 +63,7 @@ class Bars:
 def load(symbol: str, tf: str = "h1", start: str | None = None, end: str | None = None) -> Bars:
     """Bid/ask bars from the minute files. tf "h1": hour bars built from those minutes (UTC hours, which are also whole
     hours on an MT5 server clock); "m1": the minutes themselves."""
-    files = sorted((ROOT / "m1" / symbol).glob("*.npz"))
+    files = sorted((ROOT / "m1" / symbol).glob("*.npz")) or sorted((ROOT.parent / "binance" / "m1" / symbol).glob("*.npz"))
     if not files:
         raise FileNotFoundError(f"no minute data for {symbol}: run python -m jstack.fetch {symbol}")
     parts = [np.load(f) for f in files]
