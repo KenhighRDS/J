@@ -12,42 +12,40 @@ import argparse
 import json
 import sys
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import requests
 
 ROOT = Path(__file__).resolve().parents[1] / "data" / "dukascopy"
 NAMES = {"XAUUSD": "XAU/USD", "USDJPY": "USD/JPY", "USA500IDXUSD": "USA500.IDX/USD"}
-URL = "https://freeserv.dukascopy.com/2.0/?"
+URL = "https://freeserv.dukascopy.com/2.0/"
 CHUNK = 20000
 
 
-def _get(url: str, tries: int = 30) -> bytes:
+def _get(params: dict[str, str], tries: int = 30) -> str:
+    """One answer from the chart service (always the fixed https URL above; only the query varies)."""
     err: Exception | None = None
     for k in range(tries):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Referer": "https://freeserv.dukascopy.com/"})
-            return urllib.request.urlopen(req, timeout=90).read()
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                return b""
-            err = e
-        except Exception as e:  # dropped connection, timeout
+            r = requests.get(URL, params=params, timeout=90,
+                             headers={"User-Agent": "Mozilla/5.0", "Referer": "https://freeserv.dukascopy.com/"})
+            if r.status_code == 200:
+                return r.text
+            err = RuntimeError(f"HTTP {r.status_code}")
+        except requests.RequestException as e:  # dropped connection, timeout
             err = e
         time.sleep(min(20.0, 2.0 + k))
-    raise RuntimeError(f"{url}: {err}")
+    raise RuntimeError(f"{params}: {err}")
 
 
 def _piece(symbol: str, side: str, from_ms: int) -> np.ndarray:
     """Up to CHUNK minute candles from `from_ms` on: rows [t seconds, open, high, low, close]."""
     q = {"path": "chart/json3", "instrument": NAMES[symbol], "offer_side": side, "interval": "1MIN", "splits": "true",
          "stocks": "true", "limit": str(CHUNK), "time_direction": "N", "timestamp": str(from_ms), "jsonp": "_cb"}
-    text = _get(URL + urllib.parse.urlencode(q)).decode()
+    text = _get(q)
     rows = json.loads(text[text.index("(") + 1: text.rindex(")")]) if "(" in text else []
     a = np.array([r[:5] for r in rows], dtype=np.float64).reshape(-1, 5)
     a[:, 0] = a[:, 0] / 1000.0
