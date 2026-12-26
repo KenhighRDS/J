@@ -107,6 +107,13 @@ const ZONE = { tp: "rgba(47,191,113,0.26)", sl: "rgba(229,72,77,0.24)", tpRun: "
 /** how many bars an open trade's box reaches past the newest candle */
 const BOX_AHEAD = 12;
 const HS_LABEL = ["Shoulder", "", "Head", "", "Shoulder"];
+/** The names written by a shape's swings, by point number; flags, triangles and rectangles have none. */
+const NAMES: Partial<Record<Pattern["kind"], { count: number; names: string[] }>> = {
+  head_shoulders: { count: 5, names: HS_LABEL },
+  inverse_head_shoulders: { count: 5, names: HS_LABEL },
+  double_top: { count: 3, names: ["Top", "", "Top"] },
+  double_bottom: { count: 3, names: ["Bottom", "", "Bottom"] },
+};
 
 export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, patternSec, tfSec, message, view, range, focus, trades = NO_TRADES, positions = NO_POSITIONS, scale = 1, children }: Props) {
   const wide = (n: number) => Math.max(1, Math.min(4, Math.round(n * scale))) as 1 | 2 | 3 | 4;
@@ -338,9 +345,9 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
         if (l.end) data.push({ time: T(l.end.t), value: l.end.p });
         add(data, 2, LineStyle.Dashed, "#e8c468");
       }
-      const hs = (pattern.kind === "head_shoulders" || pattern.kind === "inverse_head_shoulders") && pattern.points.length === 5;
+      const named = NAMES[pattern.kind], label = named && pattern.points.length === named.count ? named.names : [];
       // names only (the dots are on the outline): over a high, under a low
-      const names = hs ? placed.points.filter((p) => HS_LABEL[p.n]).map((p) => ({ time: T(p.t), position: p.high ? "aboveBar" : "belowBar", shape: "circle", color: "#d4d4d8", size: 0, text: HS_LABEL[p.n] }) as SeriesMarker<Time>) : [];
+      const names = placed.points.filter((p) => label[p.n]).map((p) => ({ time: T(p.t), position: p.high ? "aboveBar" : "belowBar", shape: "circle", color: "#d4d4d8", size: 0, text: label[p.n] }) as SeriesMarker<Time>);
       // the candle that broke out: an arrow the way it went
       const b = placed.breakout, arrow = b ? [{ time: T(b.t), position: b.up ? "belowBar" : "aboveBar", shape: b.up ? "arrowUp" : "arrowDown", color: b.up ? C.up : C.down, size: 1, text: "Breakout" } as SeriesMarker<Time>] : [];
       marks.current.pattern = [...names, ...arrow];

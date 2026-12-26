@@ -8,6 +8,7 @@ export type Scan = { tf: Tf; running: boolean; done: number; total: number; hits
 export const patternName: Record<Pattern["kind"], string> = {
   head_shoulders: "Head and shoulders", inverse_head_shoulders: "Inverse head and shoulders",
   ascending_triangle: "Ascending triangle", descending_triangle: "Descending triangle", rectangle: "Rectangle",
+  double_top: "Double top", double_bottom: "Double bottom", bull_flag: "Bull flag", bear_flag: "Bear flag",
 };
 export const patternState = (p: Pattern) => (p.state === "forming" ? "Forming" : p.breakout === "up" ? "Broke up" : "Broke down");
 

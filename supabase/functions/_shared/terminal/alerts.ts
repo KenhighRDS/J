@@ -4,6 +4,7 @@ import type { Pattern, PatternKind } from "./types.ts";
 export const PATTERN_LABEL: Record<PatternKind, string> = {
   head_shoulders: "head and shoulders", inverse_head_shoulders: "inverse head and shoulders",
   ascending_triangle: "ascending triangle", descending_triangle: "descending triangle", rectangle: "rectangle",
+  double_top: "double top", double_bottom: "double bottom", bull_flag: "bull flag", bear_flag: "bear flag",
 };
 /** Timeframes pattern alerts run on. Below fifteen minutes a scan every five minutes would always be late. */
 export const ALERT_TFS = ["M15", "M30", "H1", "H4", "D1", "W1"] as const;

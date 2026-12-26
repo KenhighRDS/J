@@ -147,7 +147,8 @@ function assertReplay(bars: Bar[], opts: ScanOptions = {}): Map<string, Track> {
         assert.equal(pt.t, bars[pt.i].t, where);
         assert.ok(Number.isFinite(pt.p), where);
       }
-      assert.ok(p.points.length >= 4 && p.lines.length >= 1, where);
+      // a double top has three points (top, valley, top), every other shape at least four
+      assert.ok(p.points.length >= (p.kind === "double_top" || p.kind === "double_bottom" ? 3 : 4) && p.lines.length >= 1, where);
       for (let m = 1; m < p.points.length; m++) assert.ok(p.points[m].i >= p.points[m - 1].i, `oldest first: ${where}`);
       assert.equal(p.startIndex, p.points[0].i, where);
       assert.equal(p.endIndex, p.points[p.points.length - 1].i, where);
@@ -155,7 +156,9 @@ function assertReplay(bars: Bar[], opts: ScanOptions = {}): Map<string, Track> {
       assert.ok(p.knownAt <= last, `known in the future: ${where}`);
       assert.ok(p.height > 0 && p.heightAtr >= PATTERN_RULES.minHeightAtr, where);
       near(p.heightAtr, p.height / (atr(prefix, opts.atrPeriod ?? 14)[p.knownAt] ?? Number.NaN), where);
-      assert.ok(p.endIndex - p.startIndex >= PATTERN_RULES.minWidthSpans * span, where);
+      // a flag is short by nature (a pole and a brief pause); every other shape has the minimum width
+      if (p.kind === "bull_flag" || p.kind === "bear_flag") assert.ok(p.endIndex - p.startIndex <= (PATTERN_RULES.flagPoleMaxSpans + PATTERN_RULES.flagMaxSpans) * span, where);
+      else assert.ok(p.endIndex - p.startIndex >= PATTERN_RULES.minWidthSpans * span, where);
       if (p.state === "confirmed") {
         assert.ok(p.confirmedAt !== undefined && Number.isInteger(p.confirmedAt), where);
         assert.ok(p.confirmedAt > p.endIndex && p.confirmedAt <= last, `confirmed in the future: ${where}`);
@@ -213,7 +216,10 @@ test("patterns replay: a 600-bar random walk, and other spans and windows", () =
   const tracks = [...seen.values()];
   const kinds = new Set(tracks.map((x) => x.last.kind));
   // the replay must have had real work to do: every kind, births, confirmations and removals
-  assert.equal(kinds.size, 5, `kinds seen: ${[...kinds].join(", ")}`);
+  // this walk has every kind but a bull flag; the walk of seed 16 has one, and is replayed too
+  for (const k of seen.values()) kinds.add(k.last.kind);
+  for (const k of assertReplay(randomWalk(16, 300)).values()) kinds.add(k.last.kind);
+  assert.equal(kinds.size, 9, `kinds seen: ${[...kinds].join(", ")}`);
   assert.ok(tracks.some((x) => x.confirmed), "something was confirmed");
   assert.ok(tracks.some((x) => x.gone && !x.confirmed), "something forming was dropped");
   assert.ok(tracks.some((x) => x.gone && x.confirmed), "something confirmed aged out");
@@ -545,7 +551,7 @@ test("fuzz: a shape rebuilt over a breakout does not come back once the broken s
 test("fuzz: the flat side of a triangle and both sides of a rectangle move less than the tolerance from first to last touch", () => {
   for (const seed of [66, ...SEEDS]) {
     for (const p of scanPatterns(walk(seed, 400))) {
-      if (p.kind === "head_shoulders" || p.kind === "inverse_head_shoulders") continue;
+      if (p.kind !== "rectangle" && p.kind !== "ascending_triangle" && p.kind !== "descending_triangle") continue;
       const a = p.height / p.heightAtr, tol = PATTERN_RULES.flatTolAtr * a + 1e-9;
       const sides: boolean[] = p.kind === "rectangle" ? [true, false] : [p.kind === "ascending_triangle"];
       for (const high of sides) {
@@ -554,4 +560,80 @@ test("fuzz: the flat side of a triangle and both sides of a rectangle move less 
       }
     }
   }
+});
+
+// ---- double top / bottom ----
+// a rise from 90 to a top at 106, a valley at 98, a second top at 106.2
+const DT_SHAPE: [number, number][] = [[20, 106], [10, 98], [10, 106.2]];
+const lastOf = (bars: Bar[], kind: PatternKind) => { let found: Pattern | undefined; for (let k = 30; k <= bars.length; k++) { const p = of(scanPatterns(bars.slice(0, k)), kind)[0]; if (p) found = p; } return found; };
+
+test("double top: listed with top, valley, top; confirmed on a close through the valley", () => {
+  const bars = legs(90, [...DT_SHAPE, [8, 103], [8, 96], [6, 95]]);
+  const forming = of(scanPatterns(bars.slice(0, 46)), "double_top")[0];
+  assert.ok(forming, "listed once the second top is known");
+  assert.equal(forming.state, "forming");
+  assert.deepEqual(idx(forming), [20, 30, 40]);
+  prices(forming, [106.2, 97.8, 106.4]);
+  assert.deepEqual(forming.points.map((p) => p.high), [true, false, true]);
+  assert.equal(forming.lines[0].role, "neckline");
+  near(forming.lines[0].from.p, 97.8); near(forming.lines[0].to.p, 97.8);
+  const done = lastOf(bars, "double_top")!;
+  assert.equal(done.state, "confirmed"); assert.equal(done.breakout, "down");
+  assert.ok(bars[done.confirmedAt!].c < 97.8);
+  assert.equal(done.confirmedT, bars[done.confirmedAt!].t);
+});
+
+test("double top: dropped when price closes above the tops first", () => {
+  const bars = legs(90, [...DT_SHAPE, [6, 103], [8, 109], [6, 110]]);
+  assert.ok(of(scanPatterns(bars.slice(0, 46)), "double_top").length === 1);
+  assert.equal(of(scanPatterns(bars), "double_top").length, 0);
+});
+
+test("double top: not listed when the valley is shallow or the tops are far apart", () => {
+  assert.equal(lastOf(legs(90, [[20, 106], [10, 105.4], [10, 106.2], [8, 100]]), "double_top"), undefined, "shallow");
+  assert.equal(lastOf(legs(90, [[20, 106], [10, 98], [10, 108.5], [8, 100]]), "double_top"), undefined, "tops 2.5 apart");
+});
+
+test("double bottom: the same shape upside down", () => {
+  const bars = mirror(legs(90, [...DT_SHAPE, [8, 103], [8, 96], [6, 95]]), 200);
+  const p = lastOf(bars, "double_bottom")!;
+  assert.ok(p); assert.equal(p.bias, "bullish"); assert.equal(p.breakout, "up");
+  assert.deepEqual(p.points.map((x) => x.high), [false, true, false]);
+});
+
+// ---- flags ----
+// a pole from 100 to 112 in 10 bars, then a channel drifting down: 110, 111.5, 109.5, then a slow
+// drift inside the channel until the last swing is known (5 bars after it)
+const FLAG_SHAPE: [number, number][] = [[10, 100], [10, 112], [5, 110], [5, 111.5], [5, 109.5], [6, 110.3]];
+
+test("bull flag: pole and channel listed; confirmed on a close above the upper side", () => {
+  const bars = legs(104, [...FLAG_SHAPE, [8, 114], [6, 116]]);
+  const forming = of(scanPatterns(bars.slice(0, 41)), "bull_flag")[0];
+  assert.ok(forming, "listed when the last channel swing is known");
+  assert.equal(forming.state, "forming");
+  assert.deepEqual(idx(forming), [10, 20, 25, 30, 35]);
+  assert.deepEqual(forming.points.map((p) => p.high), [false, true, false, true, false]);
+  assert.deepEqual(forming.lines.map((l) => l.role), ["resistance", "support"]);
+  near(forming.height, 112.2 - 99.8, "the pole");
+  const done = lastOf(bars, "bull_flag")!;
+  assert.equal(done.state, "confirmed"); assert.equal(done.breakout, "up");
+});
+
+test("bull flag: dropped on a close below the lower side, and when the channel runs too long", () => {
+  const failed = legs(104, [...FLAG_SHAPE, [10, 106], [6, 105]]);
+  assert.equal(of(scanPatterns(failed.slice(0, 41)), "bull_flag").length, 1);
+  assert.equal(of(scanPatterns(failed), "bull_flag").length, 0);
+  const long = legs(104, [...FLAG_SHAPE.slice(0, 5), [5, 111], [5, 109.2], [5, 110.6], [5, 109], [5, 110.4], [6, 110]]);
+  assert.equal(of(scanPatterns(long), "bull_flag").filter((p) => p.state === "forming").length, 0);
+});
+
+test("bull flag: not listed after a slow pole or a deep pullback", () => {
+  assert.equal(lastOf(legs(104, [[10, 100], [40, 112], [5, 110], [5, 111.5], [5, 109.5], [6, 110.3], [8, 114]]), "bull_flag"), undefined, "pole took 40 bars");
+  assert.equal(lastOf(legs(104, [[10, 100], [10, 112], [5, 105], [5, 111.5], [5, 104.5], [6, 105.5], [10, 113]]), "bull_flag"), undefined, "gives back more than half");
+});
+
+test("bear flag: the same shape upside down", () => {
+  const p = lastOf(mirror(legs(104, [...FLAG_SHAPE, [8, 114], [6, 116]]), 220), "bear_flag")!;
+  assert.ok(p); assert.equal(p.bias, "bearish"); assert.equal(p.breakout, "down");
+  assert.deepEqual(p.lines.map((l) => l.role), ["support", "resistance"]);
 });

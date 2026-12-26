@@ -121,10 +121,12 @@ or later for auto trading. Nothing was sent to the broker."), and Settings asks 
 ## Scanner
 
 Pick one timeframe, press Scan. J reads the closed candles of every symbol in your watchlist on that timeframe and lists
-head and shoulders (and inverse), ascending and descending triangles, and rectangles. Click a row and the chart takes
+head and shoulders (and inverse), double tops and bottoms, ascending and descending triangles, rectangles, and bull and
+bear flags. Click a row and the chart takes
 that symbol and timeframe, moves to the candles of the shape, and comes into view if the page had scrolled away from it.
 The shape is drawn as a white outline with a dot on each swing point, with its neckline or sides as dashed amber lines;
-a head and shoulders has its shoulders and head named. A triangle's sides stop where they meet. Once a shape has broken
+a head and shoulders has its shoulders and head named, a double top its two tops ("Top", or "Bottom" for a double
+bottom). A flag is drawn as its pole and the two sides of its pause. A triangle's sides stop where they meet. Once a shape has broken
 out, an arrow marks the candle that closed through its line (green up, red down). The label in the corner of the chart says which shape it is, and
 its cross takes the shape off again.
 
@@ -138,7 +140,18 @@ than the one it was found on it is not shown, and it comes back when you go back
 Rules, all measured in ATR so they mean the same on gold and on EURUSD, are in `src/lib/terminal/patterns.ts`
 (`PATTERN_RULES`). A flat side (a rectangle's two, a triangle's one) must stay within the tolerance from its first touch
 to its last, so a gentle channel or a symmetrical triangle is not listed as one. A shape that has broken out is never
-listed again redrawn over its own breakout. Shapes are built from swing points that are only known a few bars after they happen, and the scan
+listed again redrawn over its own breakout.
+
+- **Double top**: two highs within 0.75 ATR of each other, 20 to 200 candles apart (at the default swing size), with a
+  dip of at least 2 ATR between them and nothing above the higher top in between, after a rise into the first top. It
+  breaks down on a close below the dip and is dropped on a close above the tops. A double bottom is the same upside down.
+- **Bull flag**: a pole of at least 4 ATR in at most 20 candles, then a pause of two or more swings on each side whose
+  sides are flat or slope down, that gives back at most half the pole and keeps every close inside. It breaks up on a
+  close above the pause, and is dropped on a close below it or when the pause has lasted more than 30 candles. A bear
+  flag is the same upside down. Flags are rare (on a year of real candles, about one a week per market on M15 and one
+  or two a year on H1), because the pause needs two clear swings on each side.
+
+Shapes are built from swing points that are only known a few bars after they happen, and the scan
 never uses the candle that is still forming, so a listed shape does not redraw itself later.
 
 It is a screen, not a signal. Published studies find these shapes predict weakly, and a random price series prints them

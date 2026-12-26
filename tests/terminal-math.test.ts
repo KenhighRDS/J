@@ -363,3 +363,12 @@ test("placePattern: the breakout candle, on its own timeframe and on smaller can
   assert.deepEqual(placePattern(shape, m15(10, () => 0, () => 1), H4, M15)!.breakout, { t: 6 * H4 + 15 * M15, up: false });
   assert.equal(placePattern({ ...shape, confirmedT: undefined }, h4, H4, H4)!.breakout, null);
 });
+
+test("placePattern: a double top carried to M15 keeps its tops on highs and its valley on a low", () => {
+  const bars = m15(4, () => 3, () => 9);
+  const pattern = { points: [{ i: 0, t: 0, p: 110, high: true }, { i: 1, t: H4, p: 100, high: false }, { i: 2, t: 2 * H4, p: 110.2, high: true }],
+    lines: [{ from: { i: 0, t: 0, p: 100 }, to: { i: 2, t: 2 * H4, p: 100 }, role: "neckline" as const }] };
+  const out = placePattern(pattern, bars, H4, M15)!;
+  assert.deepEqual(out.points.map((p) => [p.n, p.high, (p.t % H4) / M15]), [[0, true, 3], [1, false, 9], [2, true, 3]]);
+  assert.ok(out.lines[0].end && Math.abs(out.lines[0].end.p - 100) < 1e-9, "the valley line stays flat");
+});

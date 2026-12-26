@@ -69,6 +69,24 @@ export const PATTERN_RULES = {
   triStepAtr: 0.5,
   /** triangle: the last swing of the sloped side is still at least this many ATR away from the flat side. */
   triMinGapAtr: 0.5,
+
+  /** double top / bottom: the two tops are within this many ATR of each other. */
+  dtTopTolAtr: 0.75,
+  /** double top / bottom: the valley between them is at least this many ATR below the lower top. */
+  dtMinDepthAtr: 2.0,
+
+  /** flag: the pole moves at least this many ATR... */
+  flagPoleAtr: 4,
+  /** ...within at most this many swing spans (bars = this x pivotSpan). */
+  flagPoleMaxSpans: 4,
+  /** flag: the channel (pole top to now) lasts at most this many swing spans; longer and it is dropped. */
+  flagMaxSpans: 6,
+  /** flag: neither channel side may slope with the pole by more than this many ATR per bar. */
+  flagSlopeAtr: 0.05,
+  /** ratio: the channel's width at its end is within 1/this and this x its width at its start. */
+  flagWidthRatio: 2,
+  /** ratio: the channel gives back at most this share of the pole. */
+  flagMaxRetrace: 0.5,
 } as const;
 
 const DEFAULTS = { pivotSpan: 5, atrPeriod: 14, maxAgeBars: 60, keepConfirmedBars: 10 } as const;
@@ -142,6 +160,8 @@ type Live = {
   voidAbove: number | null;
   /** bar index from which a still-forming shape is dropped (a triangle's apex) */
   expireAt: number | null;
+  /** in view prices: a close below this line by more than buf before confirmation kills the shape (a flag's other side) */
+  voidBelow?: Ln | null;
 };
 
 type Ctx = {
@@ -478,6 +498,129 @@ function detectTriangle(c: Ctx, v: View, q: number): Live | null {
 }
 
 /**
+ * Double top in view prices with swing q (a swing high) as its second top.
+ * Real series: double top. Mirrored series: double bottom.
+ *
+ * For each earlier swing high T1 between minW and maxW bars before q:
+ *   - the two tops are within dtTopTolAtr of each other, and no bar between them is higher than the higher one;
+ *   - the valley V is the lowest swing low between them, no bar between them dips below it, and it is at least
+ *     dtMinDepthAtr below the lower top;
+ *   - price came up into T1 by at least the shape's height (as many bars back as the shape is wide).
+ * Confirms on a close below the valley line by breakAtr; gone on a close above the higher top by breakAtr first.
+ * Of all double tops ending at this swing the tallest wins (the nearer first top on an exact tie).
+ */
+function detectDoubleTop(c: Ctx, v: View, q: number): Live | null {
+  const R = PATTERN_RULES;
+  const { a } = c;
+  const t2 = v.all[q];
+  if (!t2.high) return null;
+  let best: { t1: VPivot; val: VPivot; height: number; hi: number } | null = null;
+  for (let s = q - 1; s >= 0; s--) {
+    const t1 = v.all[s];
+    const width = t2.i - t1.i;
+    if (width > c.maxW) break;
+    if (!t1.high || width < c.minW || t1.i === 0) continue;
+    if (Math.abs(t2.p - t1.p) > R.dtTopTolAtr * a) continue;
+    const hi = Math.max(t1.p, t2.p);
+    if (maxOf(v.up, t1.i + 1, t2.i - 1) > hi) continue;
+    const val = lowestLowBetween(v, t1.i, t2.i);
+    if (val === null || minOf(v.dn, t1.i, t2.i) < val.p) continue;
+    if (Math.min(t1.p, t2.p) - val.p < R.dtMinDepthAtr * a) continue;
+    const height = hi - val.p;
+    if (height < R.minHeightAtr * a) continue;
+    const base = minOf(v.dn, Math.max(0, t1.i - width), t1.i - 1);
+    if (t1.p - base < R.hsPriorMoveHeights * height) continue;
+    if (best === null || height > best.height) best = { t1, val, height, hi };
+  }
+  if (best === null) return null;
+  const real = v.sg === 1;
+  const valley: Ln = { i: best.val.i, p: best.val.p, m: 0 };
+  const brk = R.breakAtr * a;
+  const pat: Pattern = {
+    kind: real ? "double_top" : "double_bottom",
+    state: "forming",
+    bias: real ? "bearish" : "bullish",
+    points: [best.t1, best.val, t2].map((x) => point(c, v, x)),
+    lines: [segment(c, v, valley, best.t1.i, t2.i, "neckline")],
+    startIndex: best.t1.i,
+    endIndex: t2.i,
+    knownAt: c.knownAt,
+    height: best.height,
+    heightAtr: best.height / a,
+  };
+  return { pat, view: v, top: null, bot: valley, buf: brk, voidAbove: best.hi + brk, expireAt: null };
+}
+
+/**
+ * Bull flag in view prices whose channel ends at swing q. Real series: bull flag. Mirrored series: bear flag.
+ *
+ * For each swing high P1 (the pole's top) at most flagMaxSpans swing spans before q:
+ *   - the pole: the lowest swing low P0 at most flagPoleMaxSpans spans before P1, no bar between them lower, and
+ *     P1 at least flagPoleAtr above it;
+ *   - the channel: the swings from P1 to q, with at least two highs (P1 counts) and two lows; no bar in it above P1;
+ *     upper side through P1 and the last high, lower side through the first and the last low; neither slopes up by
+ *     more than flagSlopeAtr per bar; its width at the last low is within flagWidthRatio of its width at the first;
+ *   - it gives back at most flagMaxRetrace of the pole, no wick leaves a side by more than flatTolAtr and no close by
+ *     more than breakAtr.
+ * Confirms on a close above the upper side by breakAtr; gone on a close below the lower side by breakAtr, or once the
+ * channel is longer than flagMaxSpans spans. Of all flags ending at this swing the one with the tallest pole wins.
+ */
+function detectFlag(c: Ctx, v: View, q: number, span: number): Live | null {
+  const R = PATTERN_RULES;
+  const { a } = c;
+  const tol = R.flatTolAtr * a, brk = R.breakAtr * a;
+  const last = v.all[q];
+  const maxLen = R.flagMaxSpans * span, maxPole = R.flagPoleMaxSpans * span;
+  let best: { p0: VPivot; p1: VPivot; s: number; up: Ln; lo: Ln; lows: VPivot[]; pole: number } | null = null;
+  for (let s = q - 1; s >= 0; s--) {
+    const p1 = v.all[s];
+    if (last.i - p1.i > maxLen) break;
+    if (!p1.high) continue;
+    if (maxOf(v.up, p1.i + 1, last.i) > p1.p) continue;
+    // the pole
+    let p0: VPivot | null = null;
+    for (let k = s - 1; k >= 0 && p1.i - v.all[k].i <= maxPole; k--) { const x = v.all[k]; if (!x.high && (p0 === null || x.p < p0.p)) p0 = x; }
+    if (p0 === null || minOf(v.dn, p0.i, p1.i) < p0.p) continue;
+    const pole = p1.p - p0.p;
+    if (pole < R.flagPoleAtr * a) continue;
+    // the channel
+    const highs: VPivot[] = [p1], lows: VPivot[] = [];
+    for (let k = s + 1; k <= q; k++) (v.all[k].high ? highs : lows).push(v.all[k]);
+    if (highs.length < 2 || lows.length < 2) continue;
+    const hz = highs[highs.length - 1], l0 = lows[0], lz = lows[lows.length - 1];
+    const up: Ln = { i: p1.i, p: p1.p, m: (hz.p - p1.p) / (hz.i - p1.i) };
+    const lo: Ln = { i: l0.i, p: l0.p, m: (lz.p - l0.p) / (lz.i - l0.i) };
+    if (up.m > R.flagSlopeAtr * a || lo.m > R.flagSlopeAtr * a) continue;
+    const w0 = at(up, l0.i) - l0.p, w1 = at(up, lz.i) - lz.p;
+    if (!(w0 > 0 && w1 > 0) || w1 > R.flagWidthRatio * w0 || w0 > R.flagWidthRatio * w1) continue;
+    if (p1.p - minOf(v.dn, p1.i, last.i) > R.flagMaxRetrace * pole) continue;
+    let inside = true;
+    for (let x = p1.i + 1; x <= last.i && inside; x++) {
+      const u = at(up, x), d = at(lo, x);
+      if (v.up[x] > u + tol || v.cl[x] > u + brk || v.dn[x] < d - tol || v.cl[x] < d - brk) inside = false;
+    }
+    if (!inside) continue;
+    if (best === null || pole > best.pole) best = { p0, p1, s, up, lo, lows, pole };
+  }
+  if (best === null) return null;
+  const real = v.sg === 1;
+  const pts = [best.p0, ...v.all.slice(best.s, q + 1)];
+  const pat: Pattern = {
+    kind: real ? "bull_flag" : "bear_flag",
+    state: "forming",
+    bias: real ? "bullish" : "bearish",
+    points: pts.map((x) => point(c, v, x)),
+    lines: [segment(c, v, best.up, best.p1.i, last.i, real ? "resistance" : "support"), segment(c, v, best.lo, best.lows[0].i, last.i, real ? "support" : "resistance")],
+    startIndex: best.p0.i,
+    endIndex: last.i,
+    knownAt: c.knownAt,
+    height: best.pole,
+    heightAtr: best.pole / a,
+  };
+  return { pat, view: v, top: best.up, bot: null, buf: brk, voidAbove: null, voidBelow: best.lo, expireAt: best.p1.i + maxLen + 1 };
+}
+
+/**
  * Feed the close of bar j to a shape. Returns false when the shape is gone (invalidated, expired or
  * aged out). The only change it ever makes to a shape is forming -> confirmed.
  */
@@ -487,6 +630,7 @@ function advance(live: Live, j: number, maxAgeBars: number, keepConfirmedBars: n
     if (live.expireAt !== null && j >= live.expireAt) return false;
     const close = view.cl[j];
     if (live.voidAbove !== null && close > live.voidAbove) return false;
+    if (live.voidBelow && close < at(live.voidBelow, j) - live.buf) return false;
     let side: 1 | -1 | 0 = 0;
     if (live.top !== null && close > at(live.top, j) + live.buf) side = 1;
     else if (live.bot !== null && close < at(live.bot, j) - live.buf) side = -1;
@@ -504,7 +648,7 @@ function advance(live: Live, j: number, maxAgeBars: number, keepConfirmedBars: n
   return true;
 }
 
-const KIND_ORDER: PatternKind[] = ["head_shoulders", "inverse_head_shoulders", "ascending_triangle", "descending_triangle", "rectangle"];
+const KIND_ORDER: PatternKind[] = ["head_shoulders", "inverse_head_shoulders", "double_top", "double_bottom", "ascending_triangle", "descending_triangle", "rectangle", "bull_flag", "bear_flag"];
 
 /**
  * Scan closed bars for head and shoulders, inverse head and shoulders, rectangles and ascending /
@@ -581,6 +725,10 @@ export function scanPatterns(bars: readonly Bar[], opts: ScanOptions = {}): Patt
         detectTriangle(c, real, q),
         detectTriangle(c, mirror, q),
         detectRectangle(c, real, q),
+        detectDoubleTop(c, real, q),
+        detectDoubleTop(c, mirror, q),
+        detectFlag(c, real, q, span),
+        detectFlag(c, mirror, q, span),
       ];
       for (const fresh of born) {
         if (fresh === null) continue;

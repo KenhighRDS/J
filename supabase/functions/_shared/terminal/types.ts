@@ -3,7 +3,8 @@
 /** One candle. `t` is the bar's open time in seconds, in the broker's server time (exactly what MT5 shows). */
 export type Bar = { t: number; o: number; h: number; l: number; c: number; v: number };
 
-export type PatternKind = "head_shoulders" | "inverse_head_shoulders" | "ascending_triangle" | "descending_triangle" | "rectangle";
+export type PatternKind = "head_shoulders" | "inverse_head_shoulders" | "ascending_triangle" | "descending_triangle" | "rectangle"
+  | "double_top" | "double_bottom" | "bull_flag" | "bear_flag";
 
 /** A point on the chart: bar index in the scanned array, that bar's time, and a price. `high` says whether a swing
  *  point is that bar's high (true) or its low (false); the ends of a line that are not swings have none. */
