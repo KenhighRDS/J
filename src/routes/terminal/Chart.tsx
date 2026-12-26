@@ -132,11 +132,15 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
     if (markers.current) markers.current.setMarkers(all); else if (all.length) markers.current = createSeriesMarkers(s, all);
   };
   const focusRef = useRef(focus); focusRef.current = focus;
+  /** the price axis fits the candles on screen again: a drag or zoom on it turns that off, and it must not carry over to
+   *  another symbol (gold's 2,400 range over USDJPY's candles leaves the chart blank) or hide a shape asked for */
+  const fitPrices = () => candles.current?.priceScale().applyOptions({ autoScale: true });
   /** put the asked stretch on screen; false when there is none or these candles do not reach it */
   const showFocus = (list: Bar[]) => {
     const c = chart.current, f = focusRef.current, r = c && f ? focusRange(list, f.from, f.to) : null;
     if (!c || !r) return false;
     c.timeScale().setVisibleLogicalRange({ from: r.from as Logical, to: r.to as Logical });
+    fitPrices();
     return true;
   };
   const priceLines = useRef(new Map<string, IPriceLine>());
@@ -273,6 +277,7 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
       s.update(row(bars[n - 1]));
     } else {
       s.setData(bars.map(row));
+      fitPrices();   // a new set of candles (another symbol or timeframe): its own price range
       if (n) { if (range) chart.current?.timeScale().setVisibleLogicalRange({ from: range.from as Logical, to: range.to as Logical }); else if (!showFocus(bars)) chart.current?.timeScale().scrollToRealTime(); if (legend.current) { const l = bars[n - 1]; legend.current.textContent = `O ${l.o.toFixed(digits)}  H ${l.h.toFixed(digits)}  L ${l.l.toFixed(digits)}  C ${l.c.toFixed(digits)}`; } }
     }
     shown.current = { first: n ? bars[0].t : 0, last: n ? bars[n - 1].t : 0, len: n };
