@@ -10,4 +10,4 @@
 ## 3. Release
 
 - [x] 3.1 Gates: tests, lint, typecheck, build, `openspec validate group-scanner-list --strict`.
-- [ ] 3.2 Publish the web app (approved by the owner).
+- [x] 3.2 Publish the web app (approved by the owner).
