@@ -12,11 +12,11 @@ import { serviceClient } from "../_shared/supabase.ts";
 import { requireAdmin } from "../_shared/auth.ts";
 import { sendPush, type Device } from "../_shared/fcm.ts";
 import { scanPatterns } from "../_shared/terminal/patterns.ts";
-import { newsFrom, type Found } from "../_shared/terminal/alerts.ts";
+import { newsFrom, noticeRoute, type Found } from "../_shared/terminal/alerts.ts";
 import type { Bar } from "../_shared/terminal/types.ts";
 
 const BUDGET_MS = 40_000;
-interface Notice { id: number; user_id: string; audience: "me" | "members"; kind: "price" | "pattern"; symbol: string | null; tf: string | null; title: string; body: string }
+interface Notice { id: number; user_id: string; audience: "me" | "members"; kind: "price" | "pattern" | "auto"; symbol: string | null; tf: string | null; title: string; body: string }
 interface Job { user_id: string; link_id: string; tfs: string[]; primed: boolean; symbols: string[] }
 
 /** Push every waiting notice to its recipients. A notice is claimed first, so two calls never send it twice. */
@@ -31,7 +31,7 @@ async function notify(sb: SupabaseClient): Promise<{ notices: number; devices: n
     if (ids.length) {
       const { data: devs } = await sb.from("devices").select("id,user_id,platform,fcm_token").in("user_id", ids);
       for (const d of (devs ?? []) as Device[]) {
-        const r = await sendPush(sb, d, { title: n.title, body: n.body, route: "/alerts", ttlSec: 3600, data: { notification_id: crypto.randomUUID(), type: "alert", notice_id: String(n.id) } }, { kind: "alert" });
+        const r = await sendPush(sb, d, { title: n.title, body: n.body, route: noticeRoute(n.kind), ttlSec: 3600, data: { notification_id: crypto.randomUUID(), type: "alert", notice_id: String(n.id) } }, { kind: "alert" });
         if (r.ok) sent++;
       }
     }

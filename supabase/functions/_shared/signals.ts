@@ -2,7 +2,7 @@
 import type { SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { fail } from "./http.ts";
 import { dispatchSignal, dispatchFollowUp, dispatchCloseQuestion } from "./dispatch.ts";
-import { nameOf } from "./strategy.ts";
+import { nameOf, queueAutoTrades } from "./strategy.ts";
 import { isTrailOnly, level } from "./levels.ts";
 import { decodePngBase64, shotPath } from "./shots.ts";
 
@@ -79,6 +79,7 @@ export async function applyEvent(sb: SupabaseClient, source: Source, ev: Incomin
     }
     await sb.from("signal_events").insert({ signal_id: ins.id, type: "open", payload: ev as unknown as Record<string, unknown>, dedupe_key: dedupe });
     await sb.rpc("signal_create_receipts", { p_signal: ins.id });
+    await queueAutoTrades(sb, ins.id, isTest);   // before the push: an auto trade only opens close to the signal's price
     await sb.from("receipts").update({ delivered_at: new Date().toISOString() }).eq("signal_id", ins.id);
     await dispatchSignal(sb, ins.id);
     return { signal_id: ins.id, action: "open" };

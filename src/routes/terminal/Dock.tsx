@@ -1,6 +1,6 @@
 // Under the chart: open trades, pending orders, and the record of what was sent and what MT5 did.
 import { useEffect, useState } from "react";
-import { fmtMove, fmtPrice, isBusy, moveFor, statusView, type Command, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
+import { fmtMove, fmtPrice, isBusy, moveFor, pipSizeOf, statusView, type Command, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
 import type { TerminalEvent } from "../../lib/terminal/api";
 import { useUnit } from "./unit";
 
@@ -121,7 +121,7 @@ const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-d
 export function Activity({ commands, events, symbols }: { commands: Command[]; events: TerminalEvent[]; symbols: SymbolInfo[] }) {
   const unit = useUnit();
   const rows = [
-    ...commands.map((c) => { const v = statusView(c, symbols.find((s) => s.s === c.symbol)?.digits ?? 5, unit === "pct" ? "Bybit" : "MT5"); return { key: `c${c.id}`, at: c.created_at, tone: v.tone, label: v.label, detail: v.detail }; }),
+    ...commands.map((c) => { const y = symbols.find((s) => s.s === c.symbol); const v = statusView(c, y?.digits ?? 5, unit === "pct" ? "Bybit" : "MT5", pipSizeOf(y)); return { key: `c${c.id}`, at: c.created_at, tone: v.tone, label: v.label, detail: v.detail }; }),
     ...events.map((e) => ({ key: `e${e.id}`, at: e.at, tone: "note" as const, label: e.kind === "trail" ? "Trailing stop" : unit === "pct" ? "J_Bybit" : "MT5", detail: e.body })),
   ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 60);
   if (!rows.length) return <p className="px-4 py-6 text-[14px] text-muted">Nothing yet. Every order sent from here is listed with what MT5 answered.</p>;

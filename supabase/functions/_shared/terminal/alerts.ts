@@ -30,3 +30,6 @@ export function newsFrom(symbol: string, tf: string, patterns: readonly Pattern[
   }
   return out;
 }
+
+/** Where a notice's push opens: an auto trade's result in the Terminal (its Activity), anything else in Alerts. */
+export const noticeRoute = (kind: string): string => (kind === "auto" ? "/terminal" : "/alerts");

@@ -970,5 +970,144 @@ do $$ begin
   begin perform 1 from public.guest_clips; raise exception 'the app read clips directly'; exception when insufficient_privilege then null; end;
 end $$;
 reset role;
+-- ---------- auto trading of a strategy (Gold Breakout) through J_Terminal ----------
+create temp table _auto (n text primary key, id uuid);
+grant all on _auto to authenticated;
+do $$ declare k text := (select t.k from _term t where t.who = 'sub'); r text; begin
+  assert public.terminal_version_at_least('1.14', '1.14') and public.terminal_version_at_least('1.20', '1.14') and public.terminal_version_at_least('2.0', '1.14'), 'new versions pass';
+  assert not public.terminal_version_at_least('1.9', '1.14') and not public.terminal_version_at_least('1.13', '1.14') and not public.terminal_version_at_least(null, '1.14')
+     and not public.terminal_version_at_least('beta', '1.14'), 'old or unreadable versions do not';
+  r := public.terminal_sync(k, '{"v":"1.13","acct":{"login":"9002","server":"Other-Server","cur":"USD","bal":5000,"eq":5000,"trade":true,"hedge":true},
+    "mw":["EURUSDm","XAUUSDm"],"sym":[{"s":"XAUUSDm","dg":2,"pt":0.01,"ts":0.01,"tv":1,"cs":100,"vmin":0.01,"vmax":100,"vstep":0.01,"sl":0}],
+    "q":[{"s":"XAUUSDm","b":3600.00,"a":3600.30,"t":1765700000}],"pos":[],"ord":[]}');
+  assert r like 'cfg|%', 'the member''s MT5 is online';
+  update public.terminal_settings set trading_enabled = true where link_id = (select id from public.terminal_links where user_id = '22222222-2222-2222-2222-222222222222' and venue = 'mt5');
+  assert public.terminal_broker_symbol((select id from public.terminal_links where user_id = '22222222-2222-2222-2222-222222222222' and venue = 'mt5'), 'XAUUSD') = 'XAUUSDm', 'the member''s broker name for gold';
+  assert (select (value #>> '{}')::boolean from public.settings where key = 'autotrade_paused'), 'auto trading starts paused for everyone';
+  assert (select default_enabled = false and kind = 'autotrade' from public.signal_channels where key = 'autotrade'), 'the admin allowance is off by default';
+end $$;
+set role authenticated; set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+do $$ declare st jsonb; g jsonb; ok boolean := false; begin
+  st := public.autotrade_state();
+  g := st -> 'strategies' -> 0;
+  assert (st ->> 'paused')::boolean and g ->> 'key' = 'gold_breakout' and not (g ->> 'enabled')::boolean and (g ->> 'risk_pct')::numeric = 0.5, 'Gold Breakout listed, off, risk 0.5%';
+  assert g ->> 'blocker' = 'An admin has not allowed auto trading for you.', format('not allowed: %s', g ->> 'blocker');
+  assert g -> 'symbol' ->> 'symbol' = 'XAUUSDm' and (g -> 'symbol' ->> 'bid')::numeric = 3600, 'with the member''s gold price for the smallest account';
+  begin perform public.autotrade_set('gold_breakout', true, 0.5); exception when others then ok := sqlerrm = 'An admin has not allowed auto trading for you.'; end;
+  assert ok, 'cannot turn it on without the allowance';
+  ok := false;
+  begin perform 1 from public.strategy_autotrade; exception when insufficient_privilege then ok := true; end;
+  assert ok, 'the choices table is closed to the app';
+  ok := false;
+  begin perform public.autotrade_queue(gen_random_uuid()); exception when insufficient_privilege then ok := true; end;
+  assert ok, 'members cannot queue auto trades';
+end $$;
+reset role;
+insert into public.user_channels (user_id, channel_key, enabled) values ('22222222-2222-2222-2222-222222222222', 'autotrade', true)
+on conflict (user_id, channel_key) do update set enabled = true;
+set role authenticated; set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+do $$ declare ok int := 0; begin
+  assert public.autotrade_state() -> 'strategies' -> 0 ->> 'blocker' = 'You don''t get Gold Breakout signals.', 'allowed, but no Gold Breakout channel';
+  begin perform public.autotrade_set('gold_breakout', false, 3); exception when others then if sqlerrm like 'Risk per trade must be between 0.25% and 2%%' then ok := ok + 1; end if; end;
+  begin perform public.autotrade_set('gold_breakout', false, 0.1); exception when others then if sqlerrm like 'Risk per trade must be between%' then ok := ok + 1; end if; end;
+  begin perform public.autotrade_set('gold', true, 1); exception when others then if sqlerrm = 'That strategy cannot be auto-traded.' then ok := ok + 1; end if; end;
+  assert ok = 3, format('risk outside 0.25-2%% and strategies without a rule are refused (%s of 3)', ok);
+  perform public.autotrade_set('gold_breakout', false, 1);   -- a choice can be saved while it is off
+end $$;
+reset role;
+insert into public.user_channels (user_id, channel_key, enabled) values ('22222222-2222-2222-2222-222222222222', 'gold_breakout', true)
+on conflict (user_id, channel_key) do update set enabled = true;
+set role authenticated; set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+do $$ begin
+  assert public.autotrade_state() -> 'strategies' -> 0 ->> 'blocker' = 'Update J_Terminal in your MT5 to version 1.14 or later.', 'an old J_Terminal blocks it';
+end $$;
+reset role;
+do $$ begin perform public.terminal_sync((select t.k from _term t where t.who = 'sub'), '{"v":"1.14"}'); end $$;
+set role authenticated; set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+do $$ declare g jsonb; begin
+  g := public.autotrade_state() -> 'strategies' -> 0;
+  assert g ->> 'blocker' is null and (g ->> 'risk_pct')::numeric = 1, 'available now, with the saved risk';
+  perform public.autotrade_set('gold_breakout', true, 1);
+  assert (public.autotrade_state() -> 'strategies' -> 0 ->> 'enabled')::boolean, 'turned on';
+end $$;
+set request.jwt.claim.sub = '33333333-3333-3333-3333-333333333333';
+do $$ begin
+  assert not (public.autotrade_state() -> 'strategies' -> 0 ->> 'enabled')::boolean, 'another member does not see that choice';
+end $$;
+reset role;
+-- a Gold Breakout signal from the tied source
+do $$ declare src uuid; sid uuid; n int; begin
+  select id into src from public.ea_sources where name = 'Gold Breakout EA';
+  update public.terminal_links set last_sync = now() where user_id = '22222222-2222-2222-2222-222222222222' and venue = 'mt5';
+  insert into public.signals (ea_source_id, symbol, base_symbol, direction, order_type, entry, pip_size, sent_at) values (src, 'XAUUSD', 'XAUUSD', 'buy', 'market', 3600, 0.1, now()) returning id into sid;
+  perform public.signal_create_receipts(sid);
+  insert into _auto values ('sig', sid);
+  assert public.autotrade_queue(sid) = 0, 'paused: nothing is queued';
+  update public.settings set value = 'false'::jsonb where key = 'autotrade_paused';
+  assert public.autotrade_queue(sid) = 1, 'unpaused: one auto order for the member';
+  assert public.autotrade_queue(sid) = 0 and (select count(*) from public.terminal_commands where signal_id = sid) = 1, 'never twice for one signal';
+  assert (select symbol = 'XAUUSDm' and side = 'buy' and status = 'queued' and (auto ->> 'risk')::numeric = 1 and (auto ->> 'sl')::numeric = 0.005
+             and (auto ->> 'trail_dist')::numeric = 0.001 and auto ->> 'label' = 'Gold Breakout' from public.terminal_commands where signal_id = sid), 'the order carries the member''s symbol, risk and the rule';
+end $$;
+-- every failing condition queues nothing
+do $$ declare src uuid := (select id from public.ea_sources where name = 'Gold Breakout EA'); lid uuid := (select id from public.terminal_links where user_id = '22222222-2222-2222-2222-222222222222' and venue = 'mt5');
+             sid uuid; why text; begin
+  foreach why in array array['trading off', 'offline', 'no channel', 'not allowed', 'opted out', 'stale signal', 'test signal', 'old ea', 'untied source'] loop
+    update public.terminal_settings set trading_enabled = (why <> 'trading off') where link_id = lid;
+    update public.terminal_links set last_sync = case when why = 'offline' then now() - interval '30 seconds' else now() end,
+           ea_version = case when why = 'old ea' then '1.13' else '1.14' end where id = lid;
+    update public.user_channels set enabled = (why <> 'no channel') where user_id = '22222222-2222-2222-2222-222222222222' and channel_key = 'gold_breakout';
+    update public.user_channels set enabled = (why <> 'not allowed') where user_id = '22222222-2222-2222-2222-222222222222' and channel_key = 'autotrade';
+    update public.strategy_autotrade set enabled = (why <> 'opted out') where user_id = '22222222-2222-2222-2222-222222222222';
+    insert into public.signals (ea_source_id, symbol, base_symbol, direction, order_type, entry, pip_size, sent_at, is_test)
+    values (case when why = 'untied source' then null else src end, 'XAUUSD', 'XAUUSD', 'sell', 'market', 3610, 0.1,
+            case when why = 'stale signal' then now() - interval '2 minutes' else now() end, why = 'test signal') returning id into sid;
+    perform public.signal_create_receipts(sid);
+    assert public.autotrade_queue(sid) = 0, format('%s: nothing queued', why);
+  end loop;
+  update public.terminal_settings set trading_enabled = true where link_id = lid;
+  update public.terminal_links set last_sync = now(), ea_version = '1.14' where id = lid;
+  update public.user_channels set enabled = true where user_id = '22222222-2222-2222-2222-222222222222' and channel_key in ('gold_breakout', 'autotrade');
+  update public.strategy_autotrade set enabled = true where user_id = '22222222-2222-2222-2222-222222222222';
+end $$;
+-- handed to J_Terminal 1.14 as its own record; an old EA gets a refusal instead
+do $$ declare k text := (select t.k from _term t where t.who = 'sub'); sid uuid := (select id from _auto where n = 'sig'); cid uuid; r text; t bigint; src uuid; s2 uuid; begin
+  select id, (auto ->> 't')::bigint into cid, t from public.terminal_commands where signal_id = sid;
+  r := public.terminal_sync(k, '{"v":"1.14"}');
+  assert r like '%;a|' || cid || '|XAUUSDm|buy|1.00|3600|' || t || '|0.001|0.005|0.01|0.005|0.001|Gold Breakout|%', format('the auto record: %s', r);
+  assert r not like '%;c|' || cid || '%', 'not also as an ordinary command';
+  assert (select status from public.terminal_commands where id = cid) = 'sent', 'marked sent';
+  -- filled: the member is told in pips
+  r := public.terminal_sync(k, ('{"v":"1.14","res":[{"id":"' || cid || '","ok":true,"rc":10009,"msg":"Request completed","ticket":8801,"price":3601.20,"vol":0.02}]}')::jsonb);
+  assert (select count(*) from public.terminal_notices where kind = 'auto' and user_id = '22222222-2222-2222-2222-222222222222') = 1, 'one notice for the result';
+  assert (select title = 'Gold Breakout, auto: BUY XAUUSDm opened'
+             and body = '0.02 lots at 3601.20. Stop 3583.19 (−180.1 pips), target 3637.21 (+360.1 pips). The stop trails from +180.1 pips, 36 pips behind.'
+          from public.terminal_notices where kind = 'auto'), format('the opened notice: %s', (select title || ' / ' || body from public.terminal_notices where kind = 'auto'));
+  -- a second signal, skipped by the EA: told why
+  select id into src from public.ea_sources where name = 'Gold Breakout EA';
+  insert into public.signals (ea_source_id, symbol, base_symbol, direction, order_type, entry, pip_size, sent_at) values (src, 'XAUUSD', 'XAUUSD', 'sell', 'market', 3620, 0.1, now()) returning id into s2;
+  perform public.signal_create_receipts(s2);
+  assert public.autotrade_queue(s2) = 1;
+  select id into cid from public.terminal_commands where signal_id = s2;
+  r := public.terminal_sync(k, '{"v":"1.14"}');
+  r := public.terminal_sync(k, ('{"v":"1.14","res":[{"id":"' || cid || '","ok":false,"rc":0,"msg":"Account too small for 1% risk on this trade.","ticket":0,"price":0,"vol":0}]}')::jsonb);
+  assert (select body from public.terminal_notices where kind = 'auto' and title = 'Gold Breakout, auto: skipped') = 'Skipped: Account too small for 1% risk on this trade.', 'the skip says why';
+  assert (select count(*) from public.terminal_notices where kind = 'auto') = 2, 'exactly one notice per result';
+  -- an old EA: the queued auto order is refused before anything is handed over
+  insert into public.signals (ea_source_id, symbol, base_symbol, direction, order_type, entry, pip_size, sent_at) values (src, 'XAUUSD', 'XAUUSD', 'buy', 'market', 3630, 0.1, now()) returning id into s2;
+  perform public.signal_create_receipts(s2);
+  assert public.autotrade_queue(s2) = 1;
+  select id into cid from public.terminal_commands where signal_id = s2;
+  r := public.terminal_sync(k, '{"v":"1.13"}');
+  assert r not like '%;a|%' and r not like '%' || cid || '%', format('an old EA never receives an auto order: %s', r);
+  assert (select status = 'rejected' and message like 'Update J_Terminal to 1.14%' from public.terminal_commands where id = cid), 'it is refused with the reason';
+  assert (select count(*) from public.terminal_notices where kind = 'auto') = 3, 'and the member is told';
+end $$;
+set role authenticated; set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+do $$ declare c jsonb; begin
+  select x into c from jsonb_array_elements(public.terminal_state() -> 'commands') x where x ->> 'kind' = 'auto' and x ->> 'status' = 'done';
+  assert c -> 'auto' ->> 'label' = 'Gold Breakout' and (c ->> 'ticket')::bigint = 8801, 'the page sees the auto trade with its strategy and ticket';
+end $$;
+reset role;
 rollback;
 select 'ALL ASSERTIONS PASSED' as result;

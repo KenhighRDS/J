@@ -40,3 +40,10 @@ test("pattern alerts: an old shape that breaks now is news, by the candle it bro
 test("pattern alerts run on fifteen minutes and slower", () => {
   assert.deepEqual([...ALERT_TFS], ["M15", "M30", "H1", "H4", "D1", "W1"]);
 });
+
+test("an auto trade's notice opens the Terminal; price and pattern notices open Alerts", async () => {
+  const { noticeRoute } = await import("../supabase/functions/_shared/terminal/alerts.ts");
+  assert.equal(noticeRoute("auto"), "/terminal");
+  assert.equal(noticeRoute("price"), "/alerts");
+  assert.equal(noticeRoute("pattern"), "/alerts");
+});

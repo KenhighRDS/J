@@ -6,6 +6,8 @@ test("menu: the app lands on the first thing a member has, and Signals needs a f
   assert.equal(hasForex(["usdjpy", "gold"]), true);
   assert.equal(hasForex(["eurusd", "crypto"]), true);                  // a symbol added later is forex too
   assert.equal(hasForex(["wann", "stocks", "crypto"]), false);
+  assert.equal(hasForex(["terminal", "autotrade"]), false);           // the auto-trading allowance is not a signal
+  assert.equal(hasForex(["gold_breakout"]), true);
   assert.equal(homeFor(["usdjpy", "wann", "stocks"]), "/");
   assert.equal(homeFor(["wann", "crypto"]), "/wann");
   assert.equal(homeFor(["stocks", "crypto"]), "/stocks");

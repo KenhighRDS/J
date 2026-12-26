@@ -43,21 +43,21 @@
 
 ## 4. Auto trading in the database
 
-- [ ] 4.1 Migration:
+- [x] 4.1 Migration:
   - `autotrade` switch kind and row;
   - `strategy_autotrade` table (RLS closed) with member get/set functions, risk 0.25–2% (default 0.5%);
   - a global auto-trade pause setting, paused by default;
   - `autotrade` added to `NOT_FOREX` in the app.
   
   Verify: assertions for allowed / not allowed, the risk bounds, and a member who can't read another member's row.
-- [ ] 4.2 `autotrade_queue(signal_id)` (service role only): eligible members (pause off, allowance, channel, opt-in, mt5 link online, trading on, EA version, not already queued) each get one `auto` command with broker symbol, risk, entry, time, drift, stop/target fractions, trail rule and label. Unique per (signal, member).
+- [x] 4.2 `autotrade_queue(signal_id)` (service role only): eligible members (pause off, allowance, channel, opt-in, mt5 link online, trading on, EA version, not already queued) each get one `auto` command with broker symbol, risk, entry, time, drift, stop/target fractions, trail rule and label. Unique per (signal, member).
   
   Verify with assertions:
   - each failing condition queues nothing;
   - a duplicate call queues nothing new;
   - the command line format.
-- [ ] 4.3 `_shared/signals.ts` calls `autotrade_queue` after a tied-source open is stored; the answer of `terminal_sync` carries `auto` commands only to new EA versions. Verify: Deno test with a stub client, plus a DB assertion on the version gate.
-- [ ] 4.4 Notice rows for filled or skipped auto commands (trigger on the order result), sent by `terminal-alerts` and listed in Activity. Verify: assertion that one notice is written per result, plus a Deno test of the push text.
+- [x] 4.3 `_shared/signals.ts` calls `autotrade_queue` after a tied-source open is stored; the answer of `terminal_sync` carries `auto` commands only to new EA versions. Verify: Deno test with a stub client, plus a DB assertion on the version gate.
+- [x] 4.4 Notice rows for filled or skipped auto commands (trigger on the order result), sent by `terminal-alerts` and listed in Activity. Verify: assertion that one notice is written per result, plus a Deno test of the push text.
 
 ## 5. Auto trading in J_Terminal and the Terminal page
 

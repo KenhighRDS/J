@@ -26,11 +26,16 @@ export type ClosedTrade = {
 };
 export type CommandStatus = "queued" | "sent" | "done" | "rejected" | "expired";
 export type Command = {
-  id: string; kind: "market" | "pending" | "modify" | "close" | "cancel" | "leverage"; symbol: string | null; side: "buy" | "sell" | null;
+  id: string; kind: "market" | "pending" | "modify" | "close" | "cancel" | "leverage" | "auto"; symbol: string | null; side: "buy" | "sell" | null;
   order_type: "market" | "limit" | "stop" | null; volume: number | null; price: number | null; sl: number | null; tp: number | null; ticket: number | null;
   status: CommandStatus; created_at: string; expires_at: string; sent_at: string | null; done_at: string | null;
   retcode: number | null; message: string | null; fill_price: number | null; fill_volume: number | null;
+  /** An auto trade of a strategy: its label and rule (shares of the price), from J's queue. */
+  auto?: { label?: string; risk?: number; sl?: number; tp?: number; trail_start?: number; trail_dist?: number } | null;
 };
+
+/** "Gold Breakout, auto" for an auto trade's command, else null. */
+export const autoLabel = (c: Pick<Command, "kind" | "auto">): string | null => (c.kind === "auto" ? `${c.auto?.label ?? "Strategy"}, auto` : null);
 
 /** Money moved by a price distance, for a lot size: distance / tick size x tick value x lots. Null when MT5 has not sent the specs. */
 export function moneyFor(sym: Pick<SymbolInfo, "tick_size" | "tick_value"> | undefined, distance: number, lots: number): number | null {
@@ -184,7 +189,8 @@ export type StatusView = { step: 0 | 1 | 2; tone: "wait" | "ok" | "bad"; label: 
 
 /** What a command's status means on screen. step: 0 waiting for MT5 (or J_Bybit), 1 at MT5, 2 answered.
  *  On Bybit a trade is named by its symbol: its ticket is only J's number for it. */
-export function statusView(c: Command, digits = 5, venue: "MT5" | "Bybit" = "MT5"): StatusView {
+export function statusView(c: Command, digits = 5, venue: "MT5" | "Bybit" = "MT5", pip = 0): StatusView {
+  if (c.kind === "auto") return autoView(c, digits, pip);
   const ref = venue === "Bybit" && c.symbol ? c.symbol : `#${c.ticket}`, ea = venue === "Bybit" ? "J_Bybit" : "MT5";
   const what = c.kind === "market" || c.kind === "pending" ? `${c.side === "buy" ? "Buy" : "Sell"} ${c.volume ?? ""} ${c.symbol ?? ""}`.trim()
     : c.kind === "leverage" ? `Leverage ${c.volume ?? ""}x ${c.symbol ?? ""}`.trim()
@@ -202,6 +208,19 @@ export function statusView(c: Command, digits = 5, venue: "MT5" | "Bybit" = "MT5
   if (c.kind === "cancel") return { step: 2, tone: "ok", label: "Cancelled", detail: `Order ${ref}${time}` };
   if (c.kind === "leverage") return { step: 2, tone: "ok", label: "Leverage set", detail: `${what}${time}` };
   return { step: 2, tone: "ok", label: "Changed", detail: `${ref}${c.sl != null ? ` stop ${c.sl.toFixed(digits)}` : ""}${c.tp != null ? ` target ${c.tp.toFixed(digits)}` : ""}${time}` };
+}
+
+/** An auto trade in Activity: waiting, opened (with its stop and trailing in pips) or skipped and why. */
+function autoView(c: Command, digits: number, pip: number): StatusView {
+  const what = `${autoLabel(c)}: ${c.side === "buy" ? "Buy" : "Sell"} ${c.symbol ?? ""}`.trim();
+  if (c.status === "queued") return { step: 0, tone: "wait", label: "Waiting for MT5", detail: what };
+  if (c.status === "sent") return { step: 1, tone: "wait", label: "Sent to MT5", detail: what };
+  if (c.status !== "done") return { step: 2, tone: "bad", label: "Skipped", detail: `${what}. ${c.message ?? "MT5 did not open it."}` };
+  const f = c.fill_price, a = c.auto ?? {};
+  const pips = (share?: number) => (f != null && pip > 0 && share ? `${Math.round(((f * share) / pip) * 10) / 10}` : null);
+  const stop = pips(a.sl), from = pips(a.trail_start), behind = pips(a.trail_dist);
+  const rules = stop && from && behind ? `. Stop ${stop} pips away, trailing from +${from} pips, ${behind} behind` : "";
+  return { step: 2, tone: "ok", label: "Opened", detail: `${what} ${c.fill_volume ?? ""} at ${f != null ? f.toFixed(digits) : "market"}${c.ticket ? `, ticket #${c.ticket}` : ""}${rules}` };
 }
 
 export const isBusy = (c: Command) => c.status === "queued" || c.status === "sent";

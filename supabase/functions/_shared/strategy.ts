@@ -12,3 +12,14 @@ export function namedTitle(s: Named, title: string): string {
   if (!s.strategy || title.startsWith(s.strategy)) return title;
   return `${s.strategy} ${s.direction.toUpperCase()}: ${title.charAt(0).toLowerCase()}${title.slice(1)}`;
 }
+
+interface RpcClient { rpc: (fn: string, args: Record<string, unknown>) => PromiseLike<{ data: unknown; error: { message: string } | null }> }
+
+/** Queue auto trades for a stored signal (the database picks eligible members of its strategy and does nothing for
+ *  a strategy without an auto rule). Test signals never trade. A failure is logged and never blocks the signal. */
+export async function queueAutoTrades(sb: RpcClient, signalId: string, isTest: boolean): Promise<number> {
+  if (isTest) return 0;
+  const { data, error } = await sb.rpc("autotrade_queue", { p_signal: signalId });
+  if (error) { console.error("autotrade_queue", signalId, error.message); return 0; }
+  return Number(data) || 0;
+}
