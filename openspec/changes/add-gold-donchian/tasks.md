@@ -77,7 +77,7 @@
 ## 6. Integration and release checks
 
 - [ ] 6.1 Owner: compile `J_GoldBreakout.mq5` and the new `J_Terminal.mq5`; run the tester on 2024 and run `parity.py`; record the result in `docs/gold-breakout.md`. Verify: within tolerance, or the differences explained.
-- [ ] 6.2 All gates green: `npm test`, `npm run lint`, `npx tsc -b`, `npm run build`, DB tests, `pytest` in `tjr`, and `openspec validate add-gold-donchian --strict`.
+- [x] 6.2 All gates green: `npm test`, `npm run lint`, `npx tsc -b`, `npm run build`, DB tests, `pytest` in `tjr`, and `openspec validate add-gold-donchian --strict`.
 - [ ] 6.3 Demo week:
   - EA on a demo house account, source tied to Gold Breakout, channel on for admins only;
   - one admin demo MT5 with auto trading on.
