@@ -12,6 +12,8 @@ export type OrderType = "market" | "buy_stop" | "sell_stop" | "buy_limit" | "sel
 export type SignalStatus = "live" | "triggered" | "closed" | "cancelled" | "expired";
 export interface Signal {
   id: string; ea_source_id: string | null; ea_uid: string | null; source_name: string | null;
+  /** The channel it was sent to and, when that channel is more than its symbol, the strategy's name ("Gold Breakout"). */
+  channel_key?: string | null; strategy?: string | null;
   symbol: string; base_symbol: string; direction: Direction; order_type: OrderType;
   entry: number; sl: number | null; tp: number | null; ea_lot: number | null;
   digits: number; point: number | null; pip_size: number; tick_size: number | null; tick_value: number | null; contract_size: number | null;
@@ -32,7 +34,7 @@ export interface Receipt {
 }
 export interface SignalEvent { id: number; signal_id: string; type: string; payload: Record<string, unknown>; created_at: string }
 export interface Device { id: string; user_id: string; platform: "android" | "web"; fcm_token: string; app_version: string | null; last_seen: string; created_at: string }
-export interface EaSource { id: string; name: string; active: boolean; last_seen: string | null; created_at: string }
+export interface EaSource { id: string; name: string; active: boolean; last_seen: string | null; created_at: string; channel_key?: string | null }
 export interface Settings {
   market_expiry_sec: number; re_ring_sec: number; match_tolerance_pips: Record<string, number>;
   pip_size_overrides: Record<string, number>; report_hour_ny: number; wann_window_days: number; close_question_hours: number;

@@ -7,6 +7,8 @@ import { CountdownRing } from "./Countdown";
 import { CopyRow } from "./CopyRow";
 import { SwipeConfirm } from "./SwipeConfirm";
 import { StatusChip } from "./StatusChip";
+import { StrategyTag } from "./StrategyTag";
+import { strategyOf, trailNote } from "../lib/strategy";
 import { Button } from "./ui";
 
 export interface SignalCardProps {
@@ -31,13 +33,19 @@ export function SignalCard(p: SignalCardProps) {
   const canTake = !finished && r.status !== "taken";
   const latest = p.events.filter((e) => e.type !== "open").slice(-1)[0] ?? null;
   const totalMs = s.expires_at ? Math.max(1, new Date(s.expires_at).getTime() - new Date(s.sent_at ?? s.created_at).getTime()) : 0;
+  const strat = strategyOf(s);
+  const trail = s.channel_key === "gold_breakout" && !finished ? trailNote(s.trigger_price ?? s.entry, s.pip_size) : null;
   const stateLine = s.status === "expired" ? "Expired" : s.status === "triggered" ? `Triggered at ${price(s.trigger_price, s.digits)}` : s.status === "cancelled" ? "Cancelled" : s.status === "closed" ? `Closed · ${pips(s.result_pips)} pips${s.close_reason ? ` · ${s.close_reason.toUpperCase()}` : ""}` : null;
 
   return (
     <div className="flex h-full flex-col px-4 pb-[max(10px,env(safe-area-inset-bottom))]">
       <header className="flex h-12 items-center">
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[13px] text-muted">{s.source_name ?? "J"}{s.is_test ? " · TEST" : ""} · {timeShort(s.sent_at ?? s.created_at)}</p>
+          {strat ? (
+            <p className="flex min-w-0 items-center gap-2 text-[13px] text-muted"><StrategyTag strategy={strat} /><span className="shrink-0">{s.is_test ? "TEST · " : ""}{timeShort(s.sent_at ?? s.created_at)}</span></p>
+          ) : (
+            <p className="truncate text-[13px] text-muted">{s.source_name ?? "J"}{s.is_test ? " · TEST" : ""} · {timeShort(s.sent_at ?? s.created_at)}</p>
+          )}
         </div>
         {p.adminActions}
         <button type="button" onClick={p.onClose} aria-label="Close" className="focus-ring -mr-2 flex h-11 w-11 items-center justify-center text-muted"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg></button>
@@ -47,6 +55,7 @@ export function SignalCard(p: SignalCardProps) {
         <div className="min-w-0 flex-1">
           <h1 className="text-[clamp(22px,7vw,30px)] font-semibold leading-none tracking-tight"><span>{s.base_symbol}</span><span className="text-muted"> · </span><span className={dirColor}>{headline("", s.direction, s.order_type).trim()}</span></h1>
           {stateLine ? <p className="mt-2 text-[14px] text-muted">{stateLine}</p> : <p className="mt-2 text-[14px] text-muted">{s.order_type === "market" ? "Copy now, expires soon" : "Pending order, live until cancelled"}</p>}
+          {trail && <p className="mt-1 text-[13px] text-muted">Trailing stop from +{trail.startPips} pips, then {trail.behindPips} pips behind the best price</p>}
           {latest && latest.type !== "close" && latest.type !== "cancel" && (
             <div className={`mt-2 rounded-[10px] border px-3 py-1.5 text-[13px] ${p.highlightEvent === latest.type ? "border-chrome-2/60 bg-surface-2 text-text" : "border-border text-muted"}`}>{eventTitle[latest.type] ?? latest.type} · {timeShort(latest.created_at)}</div>
           )}

@@ -65,7 +65,7 @@ export function eaLine(r: Receipt, s: Signal, trackerProfit: number | null = nul
     if (pnl == null) needs = "lot";
   }
   return {
-    key: `ea-${r.id}`, kind: "ea", title: s.base_symbol, sub: closed ? side : `${side} · running`, route: `/signal/${s.id}`, at: s.closed_at ?? s.sent_at ?? s.created_at,
+    key: `ea-${r.id}`, kind: "ea", title: s.strategy ? `${s.base_symbol} · ${s.strategy}` : s.base_symbol, sub: closed ? side : `${side} · running`, route: `/signal/${s.id}`, at: s.closed_at ?? s.sent_at ?? s.created_at,
     open: !closed, putIn: null, value: null, pnl, pct: null, estimated, needs,
   };
 }

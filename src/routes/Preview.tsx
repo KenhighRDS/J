@@ -11,6 +11,7 @@ import { PromoBacktest } from "../components/PromoCard";
 import { PageTitle } from "../components/ui";
 import { Backtest } from "./admin/Backtest";
 import { WannReport } from "./admin/WannReport";
+import { Sources } from "./admin/Sources";
 import { PromoCalledIt } from "../components/PromoCalledIt";
 import { PromoSignalShots } from "../components/PromoCard";
 import { combineBacktests, type BacktestSummary } from "../lib/backtest";
@@ -18,6 +19,7 @@ import type { Profile, Receipt, Signal, WannCall } from "../lib/types";
 import { StocksPreview, isStocksPreview } from "./PreviewStocks";
 import { AlertInbox } from "./AlertInbox";
 import { TjrPreview, isTjrPreview } from "./PreviewTjr";
+import { Home } from "./Home";
 // loaded on demand so the terminal (charts, EA source) stays out of the main bundle, as it does in the app itself
 const TerminalPreview = import.meta.env.DEV ? lazy(() => import("./terminal/PreviewTerminal")) : () => null;   // never built into a release
 const DrawPreview = import.meta.env.DEV ? lazy(() => import("./terminal/PreviewDraw")) : () => null;   // drawing on the chart and the picture of it; never built into a release
@@ -91,6 +93,16 @@ export function Preview() {
     const shots = given ?? { open: placeholderShot("Nou achte la"), close: closed ? placeholderShot("Nou close la") : null };
     return <PromoSignalShots signal={s} shots={closed ? shots : { open: shots.open }} format={params.get("format") === "story" ? "story" : "post"} inline />;
   }
+  // /__preview/sources : admin EA sources with the channel picker (made-up sources)
+  if (pathname === "/__preview/sources") {
+    const ago = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+    return <div className="app-frame"><div className="scroll-area"><div className="mx-auto w-full max-w-md pb-6"><PageTitle>Admin</PageTitle><div className="px-4"><Sources preview={{
+      rows: [
+        { id: "1", name: "XAU EA", active: true, last_seen: ago(2), created_at: ago(9e4), channel_key: null },
+        { id: "2", name: "Gold Breakout EA", active: true, last_seen: ago(1), created_at: ago(60), channel_key: "gold_breakout" },
+        { id: "3", name: "JARVIS v11.2", active: true, last_seen: ago(4), created_at: ago(8e4), channel_key: null },
+      ], channels: [{ key: "gold_breakout", label: "Gold Breakout" }] }} /></div></div></div></div>;
+  }
   if (pathname === "/__preview/wann-call") return <WannCallPreview won={params.get("state") === "won"} />;
   if (pathname === "/__preview/wann-report") return <div className="app-frame"><div className="scroll-area"><div className="mx-auto w-full max-w-md pb-6"><PageTitle>Admin</PageTitle><div className="px-4"><WannReport initial={wonCalls()} /></div></div></div></div>;
   if (pathname === "/__preview/called-it") return <PromoCalledIt calls={wonCalls().slice(0, Number(params.get("n") ?? 1)).reverse()} format={params.get("format") === "story" ? "story" : "post"} inline />;
@@ -99,6 +111,24 @@ export function Preview() {
     entry: 2341.5, sl: 2335, tp: 2355, ea_lot: 0.5, digits: 2, point: 0.01, pip_size: 0.1, tick_size: 0.01, tick_value: 1, contract_size: 100, vol_min: 0.01, vol_step: 0.01, vol_max: 100, account_currency: "USD",
     status: state === "closed" ? "closed" : "live", expires_at: state === "pending" ? null : new Date(Date.now() + 95_000).toISOString(), triggered_at: null, trigger_price: null, closed_at: null, close_price: state === "closed" ? 2355 : null,
     result_pips: state === "closed" ? 135 : null, outcome: state === "closed" ? "win" : null, close_reason: state === "closed" ? "tp" : null, is_test: false, sent_at: new Date(Date.now() - 25_000).toISOString(), created_at: new Date().toISOString() };
+  // ?strat=breakout|retrace : the same card as a Gold Breakout or Gold Retrace signal (made-up prices)
+  const strat = params.get("strat");
+  if (strat === "breakout") Object.assign(base, { channel_key: "gold_breakout", strategy: "Gold Breakout", source_name: "Gold Breakout EA", entry: 3600, sl: 3582, tp: 3636, order_type: "market" });
+  if (strat === "retrace") Object.assign(base, { channel_key: "gold", strategy: "Gold Retrace" });
+  // /__preview/signals : the signals list with both gold strategies and a USDJPY signal (made-up rows)
+  if (pathname === "/__preview/signals") {
+    const mk = (id: string, o: Partial<Signal>): Receipt & { signal: Signal } => ({ id: `r${id}`, signal_id: id, wann_call_id: null, user_id: "u", kind: "ea", delivered_at: null, opened_at: null, copied: {}, status: "taken", status_source: null, user_lot: null, ring_count: 1, question_sent_at: null, answered_at: null, user_entry: null, user_close: null, user_pips: null,
+      created_at: base.created_at, signal: { ...base, id, status: "closed", expires_at: null, ...o } as Signal }) as unknown as Receipt & { signal: Signal };
+    const h = (n: number) => new Date(Date.now() - n * 36e5).toISOString();
+    const rows = [
+      mk("a", { channel_key: "gold_breakout", strategy: "Gold Breakout", status: "live", expires_at: new Date(Date.now() + 80_000).toISOString(), result_pips: null, sent_at: h(0.01) }),
+      mk("b", { channel_key: "gold", strategy: "Gold Retrace", direction: "sell", result_pips: 62, close_reason: "tp", sent_at: h(5) }),
+      mk("c", { channel_key: "gold_breakout", strategy: "Gold Breakout", result_pips: 180, close_reason: "manual", sent_at: h(26) }),
+      mk("d", { channel_key: "usdjpy", strategy: null, base_symbol: "USDJPY", direction: "sell", result_pips: -24, close_reason: "sl", sent_at: h(30) }),
+      mk("e", { channel_key: "gold_breakout", strategy: "Gold Breakout", direction: "sell", result_pips: -90, close_reason: "sl", sent_at: h(52) }),
+    ];
+    return <div className="app-frame"><div className="scroll-area"><Home profile={profile} preview={rows} channels={["gold", "gold_breakout", "usdjpy"]} /></div></div>;
+  }
   return <SignalPreview base={base} state={state} />;
 }
 

@@ -2,12 +2,13 @@
 // web (iPhone) gets notifications with unique tags, re-rung by `tick` until opened.
 import type { SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { sendPush, type Device, type PushContent } from "./fcm.ts";
+import { nameOf, namedTitle } from "./strategy.ts";
 
 export interface FollowUp { type: string; title: string; body: string; style: "call" | "normal"; ringSec?: number }
-interface Sig { id: string; base_symbol: string; direction: string; order_type: string; entry: number; sl: number | null; tp: number | null; digits: number; expires_at: string | null; status: string; is_test: boolean }
+interface Sig { id: string; base_symbol: string; strategy: string | null; direction: string; order_type: string; entry: number; sl: number | null; tp: number | null; digits: number; expires_at: string | null; status: string; is_test: boolean }
 const label: Record<string, string> = { market: "", buy_stop: "BUY STOP", sell_stop: "SELL STOP", buy_limit: "BUY LIMIT", sell_limit: "SELL LIMIT" };
 const fmt = (v: number | null, d: number) => (v == null ? "–" : v.toFixed(d));
-export const headlineOf = (s: Sig) => (s.order_type === "market" ? `${s.base_symbol} ${s.direction.toUpperCase()}` : `${s.base_symbol} ${label[s.order_type]}`);
+export const headlineOf = (s: Sig) => (s.order_type === "market" ? `${nameOf(s)} ${s.direction.toUpperCase()}` : `${nameOf(s)} ${label[s.order_type]}`);
 export const secondsLeft = (iso: string | null, fallback = 120) => (iso ? Math.max(0, Math.round((new Date(iso).getTime() - Date.now()) / 1000)) : fallback);
 
 async function devicesFor(sb: SupabaseClient, userIds: string[]): Promise<Device[]> {
@@ -16,14 +17,14 @@ async function devicesFor(sb: SupabaseClient, userIds: string[]): Promise<Device
   return (data ?? []) as Device[];
 }
 async function loadSignal(sb: SupabaseClient, id: string): Promise<Sig | null> {
-  const { data } = await sb.from("signals").select("id,base_symbol,direction,order_type,entry,sl,tp,digits,expires_at,status,is_test").eq("id", id).maybeSingle();
+  const { data } = await sb.from("signals").select("id,base_symbol,strategy,direction,order_type,entry,sl,tp,digits,expires_at,status,is_test").eq("id", id).maybeSingle();
   return data as Sig | null;
 }
 
 export function signalContent(s: Sig, opts: { rering?: boolean } = {}): PushContent {
   const head = headlineOf(s);
   const left = secondsLeft(s.expires_at, 0);
-  const title = opts.rering ? `⏰ ${head} — ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left` : `${s.base_symbol} · ${head.slice(s.base_symbol.length + 1)}`;
+  const title = opts.rering ? `⏰ ${head} — ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left` : `${nameOf(s)} · ${head.slice(nameOf(s).length + 1)}`;
   const body = `Entry ${fmt(s.entry, s.digits)} · SL ${fmt(s.sl, s.digits)} · TP ${fmt(s.tp, s.digits)} — tap to open`;
   return {
     title, body, route: `/signal/${s.id}`, ttlSec: s.expires_at ? Math.max(30, left) : 3600,
@@ -62,6 +63,7 @@ export async function dispatchFollowUp(sb: SupabaseClient, signalId: string, f: 
   const rs = (receipts ?? []) as { id: string; user_id: string }[];
   const devices = await devicesFor(sb, rs.map((r) => r.user_id));
   const ring = f.style === "call" ? String(f.ringSec ?? 30) : "0";
+  f = { ...f, title: namedTitle(s, f.title) };   // "Gold Breakout BUY: trail SL to …": a strategy is always named
   const content: PushContent = { title: f.title, body: f.body, route: `/signal/${s.id}?event=${f.type}`, ttlSec: 600,
     data: { notification_id: crypto.randomUUID(), type: "followup", followup: f.type, style: f.style, signal_id: s.id, symbol: s.base_symbol, direction: s.direction, order_type: s.order_type, ring_sec: ring } };
   let sent = 0;

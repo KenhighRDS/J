@@ -19,11 +19,11 @@
 
 ## 2. Strategy names everywhere a member looks
 
-- [ ] 2.1 `_shared/signals.ts` / `_shared/dispatch.ts`: notification titles use the channel label for every gold signal (new, triggered, trail SL, partial, close, cancel, result). Verify: Deno unit test of the title builder for Gold Breakout and Gold Retrace.
-- [ ] 2.2 `SignalCard`: strategy name and colour tag (contrast checked on both themes), symbol still shown. Verify: component test, plus Playwright screenshots at 360/768/1440 in preview with one card of each.
-- [ ] 2.3 A channel filter on the signals list, remembered on the device, and results counted per channel in pips. Verify: unit tests for the grouping, plus a preview screenshot of results showing two gold lines.
-- [ ] 2.4 Admin EA sources screen: choose a source's channel. Verify: preview screenshot, and a test that the call is made with the chosen key.
-- [ ] 2.5 One-time note on the Gold Retrace channel explaining the new name. Verify: shown once per device in preview, then gone.
+- [x] 2.1 `_shared/signals.ts` / `_shared/dispatch.ts`: notification titles use the channel label for every gold signal (new, triggered, trail SL, partial, close, cancel, result). Verify: Deno unit test of the title builder for Gold Breakout and Gold Retrace.
+- [x] 2.2 `SignalCard`: strategy name and colour tag (contrast checked on both themes), symbol still shown. Verify: component test, plus Playwright screenshots at 360/768/1440 in preview with one card of each.
+- [x] 2.3 A channel filter on the signals list, remembered on the device, and results counted per channel in pips. Verify: unit tests for the grouping, plus a preview screenshot of results showing two gold lines.
+- [x] 2.4 Admin EA sources screen: choose a source's channel. Verify: preview screenshot, and a test that the call is made with the chosen key.
+- [x] 2.5 One-time note on the Gold Retrace channel explaining the new name. Verify: shown once per device in preview, then gone.
 
 ## 3. Gold Breakout EA
 
@@ -38,7 +38,7 @@
   
   Verify: `python3 ea/embed_bridge.py` leaves the bridge block identical to `J_Signal.mqh`, and an owner compile is listed in 6.1.
 - [ ] 3.2 Tester-mode CSV of closed trades, plus `tjr/jstack/parity.py` comparing it with the jstack `donchian` run on the same months (count, entry match by hour and side, profit factor). Verify: pytest for parity.py on a hand-made CSV with a known result.
-- [ ] 3.3 Card trailing note in pips (start and distance from the entry and pip size) for Gold Breakout signals. Verify: unit test (3600.00, pip 0.1 → +180 / 36 pips), plus a preview screenshot.
+- [x] 3.3 Card trailing note in pips (start and distance from the entry and pip size) for Gold Breakout signals. Verify: unit test (3600.00, pip 0.1 → +180 / 36 pips), plus a preview screenshot.
 - [ ] 3.4 Write `docs/gold-breakout.md` (rules, backtest summary labelled backtest, flat 2019–2024, minimum account for each risk %, parity result placeholder) and update the `ea/README.md` entry. Verify: the docs list every input and its default as in the EA.
 
 ## 4. Auto trading in the database

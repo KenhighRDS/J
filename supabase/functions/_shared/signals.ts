@@ -2,6 +2,7 @@
 import type { SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { fail } from "./http.ts";
 import { dispatchSignal, dispatchFollowUp, dispatchCloseQuestion } from "./dispatch.ts";
+import { nameOf } from "./strategy.ts";
 import { isTrailOnly, level } from "./levels.ts";
 import { decodePngBase64, shotPath } from "./shots.ts";
 
@@ -19,14 +20,14 @@ export interface IncomingEvent {
 export interface Source { id: string | null; name: string }
 export interface ApplyOptions { createdBy?: string; isTest?: boolean; testTargets?: string[] }
 interface SignalRow {
-  id: string; symbol: string; base_symbol: string; direction: "buy" | "sell"; order_type: OrderType; entry: number; sl: number | null; tp: number | null;
+  id: string; symbol: string; base_symbol: string; strategy: string | null; direction: "buy" | "sell"; order_type: OrderType; entry: number; sl: number | null; tp: number | null;
   digits: number; point: number | null; pip_size: number; status: string; trigger_price: number | null; ea_lot: number | null; expires_at: string | null;
 }
 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : null);
 const orderTypeLabel: Record<OrderType, string> = { market: "", buy_stop: "BUY STOP", sell_stop: "SELL STOP", buy_limit: "BUY LIMIT", sell_limit: "SELL LIMIT" };
-export function headline(s: Pick<SignalRow, "base_symbol" | "direction" | "order_type">): string {
-  return s.order_type === "market" ? `${s.base_symbol} ${s.direction.toUpperCase()}` : `${s.base_symbol} ${orderTypeLabel[s.order_type]}`;
+export function headline(s: Pick<SignalRow, "base_symbol" | "direction" | "order_type"> & { strategy?: string | null }): string {
+  return s.order_type === "market" ? `${nameOf(s)} ${s.direction.toUpperCase()}` : `${nameOf(s)} ${orderTypeLabel[s.order_type]}`;
 }
 const fmt = (v: number | null | undefined, d: number) => (v == null ? "–" : v.toFixed(d));
 export function pipsLabel(p: number): string { const r = Math.round(p * 10) / 10; return `${r > 0 ? "+" : ""}${r} pips`; }
@@ -38,7 +39,7 @@ export async function applyEvent(sb: SupabaseClient, source: Source, ev: Incomin
 
   let sig: SignalRow | null = null;
   {
-    let q = sb.from("signals").select("id,symbol,base_symbol,direction,order_type,entry,sl,tp,digits,point,pip_size,status,trigger_price,ea_lot,expires_at").eq("ea_uid", ev.ea_uid);
+    let q = sb.from("signals").select("id,symbol,base_symbol,strategy,direction,order_type,entry,sl,tp,digits,point,pip_size,status,trigger_price,ea_lot,expires_at").eq("ea_uid", ev.ea_uid);
     q = source.id ? q.eq("ea_source_id", source.id) : q.is("ea_source_id", null);
     const { data } = await q.maybeSingle();
     sig = data as SignalRow | null;
@@ -107,18 +108,18 @@ export async function applyEvent(sb: SupabaseClient, source: Source, ev: Incomin
     const newSl = ev.sl !== undefined ? sl : sig.sl, newTp = ev.tp !== undefined ? tp : sig.tp;
     if (!be && isTrailOnly(sig.direction, sig.sl, newSl, sig.tp, ev.tp !== undefined ? tp : undefined)) {
       // trailing stop: a quiet notification, no ring (the EA already merges these to one per few minutes)
-      await dispatchFollowUp(sb, sig.id, { type: "update", title: `Trail SL to ${fmt(newSl, d)}`, body: `${sig.base_symbol} ${dirWord}: move your stop to ${fmt(newSl, d)}`, style: "normal" });
+      await dispatchFollowUp(sb, sig.id, { type: "update", title: `Trail SL to ${fmt(newSl, d)}`, body: `${nameOf(sig)} ${dirWord}: move your stop to ${fmt(newSl, d)}`, style: "normal" });
       return { signal_id: sig.id, action: "update" };
     }
     const f = be
-      ? { type: "move_be", title: "Move SL to breakeven", body: `Move SL to breakeven — ${sig.base_symbol} ${dirWord}` }
-      : { type: "update", title: `New SL ${fmt(newSl, d)} · TP ${fmt(newTp, d)}`, body: `New SL ${fmt(newSl, d)} · TP ${fmt(newTp, d)} — ${sig.base_symbol} ${dirWord}` };
+      ? { type: "move_be", title: "Move SL to breakeven", body: `Move SL to breakeven — ${nameOf(sig)} ${dirWord}` }
+      : { type: "update", title: `New SL ${fmt(newSl, d)} · TP ${fmt(newTp, d)}`, body: `New SL ${fmt(newSl, d)} · TP ${fmt(newTp, d)} — ${nameOf(sig)} ${dirWord}` };
     await dispatchFollowUp(sb, sig.id, { ...f, style: "call", ringSec: 30 });
     return { signal_id: sig.id, action: be ? "move_be" : "update" };
   }
   if (ev.event === "partial") {
     const lots = num(ev.lots), total = sig.ea_lot;
-    const body = lots != null && total ? `Close ${lots >= total / 2 - 1e-9 && lots <= total / 2 + 1e-9 ? "half" : `${lots}`} (${lots} of ${total}) — ${sig.base_symbol} ${dirWord}` : `Partial close — ${sig.base_symbol} ${dirWord}`;
+    const body = lots != null && total ? `Close ${lots >= total / 2 - 1e-9 && lots <= total / 2 + 1e-9 ? "half" : `${lots}`} (${lots} of ${total}) — ${nameOf(sig)} ${dirWord}` : `Partial close — ${nameOf(sig)} ${dirWord}`;
     await dispatchFollowUp(sb, sig.id, { type: "partial", title: "Partial close", body, style: "call", ringSec: 30 });
     return { signal_id: sig.id, action: "partial" };
   }
@@ -132,12 +133,12 @@ export async function applyEvent(sb: SupabaseClient, source: Source, ev: Incomin
     await sb.from("signals").update({ status: "closed", closed_at: new Date().toISOString(), close_price: price, result_pips: Math.round(pips * 10) / 10, outcome, close_reason: reason }).eq("id", sig.id);
     await sb.rpc("receipts_resolve", { p_signal: sig.id, p_call: null });
     if (reason === "manual") {
-      await dispatchFollowUp(sb, sig.id, { type: "close", title: `Close now — ${sig.base_symbol} ${dirWord}`, body: `Close now — ${sig.base_symbol} ${dirWord} at ${fmt(price, d)}`, style: "call", ringSec: 60 });
+      await dispatchFollowUp(sb, sig.id, { type: "close", title: `Close now — ${nameOf(sig)} ${dirWord}`, body: `Close now — ${nameOf(sig)} ${dirWord} at ${fmt(price, d)}`, style: "call", ringSec: 60 });
     } else {
       const hit = reason.toUpperCase();
-      await dispatchFollowUp(sb, sig.id, { type: "close", title: `${sig.base_symbol} ${dirWord} hit ${hit} · ${pipsLabel(pips)}`, body: `${sig.base_symbol} ${dirWord} hit ${hit} · ${pipsLabel(pips)}`, style: "normal" });
+      await dispatchFollowUp(sb, sig.id, { type: "close", title: `${nameOf(sig)} ${dirWord} hit ${hit} · ${pipsLabel(pips)}`, body: `${nameOf(sig)} ${dirWord} hit ${hit} · ${pipsLabel(pips)}`, style: "normal" });
     }
-    const q = reason === "manual" ? `${sig.base_symbol} ${dirWord} closed at ${fmt(price, d)} (${pipsLabel(pips)}) — did you catch it?` : `${sig.base_symbol} ${dirWord} hit ${reason.toUpperCase()} ${pipsLabel(pips)} — did you catch it?`;
+    const q = reason === "manual" ? `${nameOf(sig)} ${dirWord} closed at ${fmt(price, d)} (${pipsLabel(pips)}) — did you catch it?` : `${nameOf(sig)} ${dirWord} hit ${reason.toUpperCase()} ${pipsLabel(pips)} — did you catch it?`;
     await dispatchCloseQuestion(sb, sig.id, q);
     return { signal_id: sig.id, action: "close" };
   }
