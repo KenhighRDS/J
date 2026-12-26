@@ -133,3 +133,13 @@ test("indicators: the value at a bar never changes when later bars arrive", () =
     }
   }
 });
+
+test("chart lines: new charts get EMA 20/50/200, the old untouched default is upgraded, own choices are kept", async () => {
+  const { startLines } = await import("../src/lib/terminal/indicators.ts");
+  assert.deepEqual(startLines(null), ["ema20", "ema50", "ema200"]);
+  assert.deepEqual(startLines(["ema20", "ema50"]), ["ema20", "ema50", "ema200"]);
+  assert.deepEqual(startLines(["ema50"]), ["ema50"]);
+  assert.deepEqual(startLines([]), []);
+  assert.deepEqual(startLines(["ema20", "bb", 3]), ["ema20", "bb"]);
+  assert.deepEqual(startLines("junk"), ["ema20", "ema50", "ema200"]);
+});

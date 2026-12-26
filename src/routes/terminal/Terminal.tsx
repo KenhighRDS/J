@@ -6,6 +6,7 @@ import { Sheet } from "../../components/ui";
 import { api as liveApi, HISTORY_EA, TIMEFRAMES, usePolled, useTerminalState, type Notice, type TerminalApi, type Tf, type Venue, type Venues } from "../../lib/terminal/api";
 import { UnitContext, useUnit } from "./unit";
 import { DRAW_COLORS, type Drawing, type Tool } from "../../lib/terminal/draw";
+import { startLines } from "../../lib/terminal/indicators";
 import { closedMove, findSymbols, fmtMove, fmtPrice, isBusy, levelProblem, moveFor, pipSizeOf, presetSymbols, snapPrice, symbolGroups, versionAtLeast, type ClosedTrade, type MarketList, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
 import { PANELS_CHANNEL, readHit, readPanelMsg, type PanelMsg } from "../../lib/terminal/panels";
 import { scanPatterns } from "../../lib/terminal/patterns";
@@ -214,7 +215,7 @@ function Desk({ api, previewCode, venue, switcher }: { api: TerminalApi; preview
   const [cells, setCells] = useState<Cell[]>(first.cells);
   const [layout, setLayout] = useState<Layout>(first.layout);
   const [activeIdx, setActiveIdx] = useState(0);
-  const [indicators, setIndicators] = useState<IndicatorKey[]>(() => load<IndicatorKey[]>("jt.ind", ["ema20", "ema50"]).filter((k) => INDICATORS.some((i) => i.key === k)));
+  const [indicators, setIndicators] = useState<IndicatorKey[]>(() => startLines(load<unknown>("jt.ind", null)).filter((k): k is IndicatorKey => INDICATORS.some((i) => i.key === k)));
   const [tab, setTab] = useState<Tab>(pop?.kind === "panel" ? pop.tab : "positions");
   const [draft, setDraft] = useState<Draft>(() => {
     const s = load<{ mode?: unknown; riskPct?: unknown }>("jt.size", {});
