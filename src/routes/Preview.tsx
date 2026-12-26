@@ -22,7 +22,8 @@ import { TjrPreview, isTjrPreview } from "./PreviewTjr";
 import { Home } from "./Home";
 // loaded on demand so the terminal (charts, EA source) stays out of the main bundle, as it does in the app itself
 const TerminalPreview = import.meta.env.DEV ? lazy(() => import("./terminal/PreviewTerminal")) : () => null;   // never built into a release
-const DrawPreview = import.meta.env.DEV ? lazy(() => import("./terminal/PreviewDraw")) : () => null;   // drawing on the chart and the picture of it; never built into a release
+const DrawPreview = import.meta.env.DEV ? lazy(() => import("./terminal/PreviewDraw")) : () => null;
+const PatternPreview = import.meta.env.DEV ? lazy(() => import("./terminal/PreviewPattern")) : () => null;   // a shape on real candles; never built into a release   // drawing on the chart and the picture of it; never built into a release
 
 const profile: Profile = { id: "u", email: "wolf@example.com", name: "Wolf", role: "admin", status: "active", balance: 10000, balance_currency: "USD", risk_pct: 1, balance_source: "manual", last_seen: null, created_at: "" };
 
@@ -81,6 +82,8 @@ export function Preview() {
     return <div className="app-frame"><div className="scroll-area"><AlertInbox load={async () => rows} /></div></div>;
   }
   if (pathname === "/__preview/draw") return <Suspense fallback={null}><DrawPreview /></Suspense>;
+  // /__preview/pattern : one detected shape on candles handed in by the check that opens it (window.__J_PATTERN)
+  if (pathname === "/__preview/pattern") return <Suspense fallback={null}><PatternPreview /></Suspense>;
   if (pathname === "/__preview/wann") return <div className="app-frame"><div className="scroll-area"><div className="mx-auto w-full max-w-2xl pb-6"><PageTitle right={<WannBadge />}>Wann</PageTitle><WannGallery rows={wannRows(Number(params.get("min") ?? 85))} now={Date.now()} /></div></div></div>;
   if (pathname === "/__preview/backtest") return <div className="app-frame"><div className="scroll-area"><div className="mx-auto w-full max-w-md pb-6"><PageTitle>Admin</PageTitle><div className="px-4"><Backtest initial={params.get("two") === "1" ? [backtest, backtestJpy] : [backtest]} /></div></div></div></div>;
   if (pathname === "/__preview/signal-shots") {

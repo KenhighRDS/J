@@ -178,8 +178,10 @@ function lowestLowBetween(v: View, from: number, to: number): VPivot | null {
   return best;
 }
 
-function point(c: Ctx, v: View, x: { i: number; p: number }): PatternPoint {
-  return { i: x.i, t: c.bars[x.i].t, p: v.sg * x.p };
+function point(c: Ctx, v: View, x: { i: number; p: number; high?: boolean }): PatternPoint {
+  const out: PatternPoint = { i: x.i, t: c.bars[x.i].t, p: v.sg * x.p };
+  if (x.high !== undefined) out.high = v.sg === 1 ? x.high : !x.high;   // a high of the mirrored series is a real low
+  return out;
 }
 
 /** The line between two bars of the shape, as two real chart points. */
@@ -332,6 +334,9 @@ function detectRectangle(c: Ctx, v: View, q: number): Live | null {
     const top = topSum / topN;
     const bottom = botSum / botN;
     if (!touches.every((x) => Math.abs(x.p - (x.high ? top : bottom)) <= tol)) continue;
+    // each side flat from its first touch to its last, not only near its average (that lets a gentle channel through)
+    const tops = touches.filter((x) => x.high), bots = touches.filter((x) => !x.high);
+    if (Math.abs(tops[tops.length - 1].p - tops[0].p) > tol || Math.abs(bots[bots.length - 1].p - bots[0].p) > tol) continue;
     let lowestTop = Infinity;
     let highestBottom = -Infinity;
     for (const x of touches) {
@@ -426,6 +431,8 @@ function detectTriangle(c: Ctx, v: View, q: number): Live | null {
 
     const top = tops.reduce((sum, x) => sum + x.p, 0) / tops.length;
     if (!tops.every((x) => Math.abs(x.p - top) <= tol)) continue;
+    // flat from the first top to the last, not only near its average (that lets a symmetrical triangle through)
+    if (Math.abs(tops[tops.length - 1].p - tops[0].p) > tol) continue;
 
     const lowA = lows[0];
     const lowZ = lows[lows.length - 1];
@@ -549,10 +556,16 @@ export function scanPatterns(bars: readonly Bar[], opts: ScanOptions = {}): Patt
 
   let live: Live[] = [];
   let next = 0; // first swing not yet known
+  /** every breakout so far, kept after its shape is gone: no later shape of that kind may be drawn across it */
+  const breaks: { kind: PatternKind; at: number }[] = [];
 
   for (let j = 0; j < n; j++) {
     // 1. bar j closes: shapes already known react to it
-    live = live.filter((x) => advance(x, j, maxAgeBars, keepConfirmedBars));
+    live = live.filter((x) => {
+      const was = x.pat.state, keep = advance(x, j, maxAgeBars, keepConfirmedBars);
+      if (was === "forming" && x.pat.state === "confirmed") breaks.push({ kind: x.pat.kind, at: x.pat.confirmedAt! });
+      return keep;
+    });
 
     // 2. swings that become known at this close may complete a shape
     for (; next < pivots.length && pivots[next].knownAt === j; next++) {
@@ -575,6 +588,8 @@ export function scanPatterns(bars: readonly Bar[], opts: ScanOptions = {}): Patt
         let alive = true;
         for (let x = pivot.i + 1; x <= j && alive; x++) alive = advance(fresh, x, maxAgeBars, keepConfirmedBars);
         if (!alive) continue;
+        // a shape of the same kind already broke out inside this one: it would be the old shape redrawn over its breakout
+        if (breaks.some((b) => b.kind === fresh.pat.kind && b.at >= fresh.pat.startIndex && b.at <= fresh.pat.endIndex)) continue;
         // shapes of the same kind that share bars with the new one
         const rivals = live.filter((x) => x.pat.kind === fresh.pat.kind && x.pat.endIndex >= fresh.pat.startIndex);
         if (fresh.pat.state === "forming") {
@@ -585,11 +600,12 @@ export function scanPatterns(bars: readonly Bar[], opts: ScanOptions = {}): Patt
           continue; // already broken out when first seen, and that breakout is on the chart: not twice
         }
         live.push(fresh);
+        if (fresh.pat.state === "confirmed") breaks.push({ kind: fresh.pat.kind, at: fresh.pat.confirmedAt! });
       }
     }
   }
 
   return live
-    .map((x) => x.pat)
+    .map((x) => (x.pat.confirmedAt !== undefined ? { ...x.pat, confirmedT: bars[x.pat.confirmedAt].t } : x.pat))
     .sort((x, y) => y.knownAt - x.knownAt || KIND_ORDER.indexOf(x.kind) - KIND_ORDER.indexOf(y.kind));
 }

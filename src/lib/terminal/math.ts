@@ -359,18 +359,19 @@ export function barTimeOf(bars: readonly Bar[], t: number | null | undefined): n
 export const TF_SECONDS: Readonly<Record<string, number>> = { M1: 60, M5: 300, M15: 900, M30: 1800, H1: 3600, H4: 14400, D1: 86400, W1: 604800 };
 
 type At = { t: number; p: number };
-export type PlacedPattern = { points: (At & { n: number; high: boolean })[]; lines: { from: At; to: At; end: At | null }[] };
+export type PlacedPattern = { points: (At & { n: number; high: boolean })[]; lines: { from: At; to: At; end: At | null }[]; breakout: { t: number; up: boolean } | null };
 
 /** A pattern found on candles of `srcSec` seconds, placed on `bars` of `tfSec` seconds (the same or smaller).
  *  On smaller candles each swing point moves to the candle that made that high (or low) inside the larger one. A line
  *  keeps the slope it has per larger candle, counted in smaller candles (so a weekend does not bend it), and runs on to
  *  the newest candle; one that starts before the first candle is drawn from there. Points before the first candle are
  *  left out. Null when nothing of it can be drawn. */
-export function placePattern(pattern: Pick<Pattern, "points" | "lines">, bars: readonly Bar[], srcSec: number, tfSec: number): PlacedPattern | null {
+export function placePattern(pattern: Pick<Pattern, "points" | "lines" | "confirmedT" | "breakout">, bars: readonly Bar[], srcSec: number, tfSec: number): PlacedPattern | null {
   const n = bars.length;
   if (!n || !(srcSec > 0) || !(tfSec > 0) || tfSec > srcSec) return null;
   const same = srcSec === tfSec, ratio = tfSec / srcSec, pts = pattern.points;
-  const isHigh = (i: number) => { const p = pts[i], prev = pts[i - 1], next = pts[i + 1]; return prev ? p.p > prev.p : next ? p.p > next.p : true; };
+  /** a swing's side as the scan stored it; older stored shapes have none, and the side is guessed from its neighbours */
+  const isHigh = (i: number) => { const p = pts[i], prev = pts[i - 1], next = pts[i + 1]; return p.high ?? (prev ? p.p > prev.p : next ? p.p > next.p : true); };
   /** index of the first bar at or after t */
   const from = (t: number) => { let lo = 0, hi = n; while (lo < hi) { const m = (lo + hi) >> 1; if (bars[m].t < t) lo = m + 1; else hi = m; } return lo; };
   /** the index of the bar a moment of the larger timeframe lands on: the extreme one inside that larger candle */
@@ -386,19 +387,36 @@ export function placePattern(pattern: Pick<Pattern, "points" | "lines">, bars: r
   };
   const points: PlacedPattern["points"] = [];
   pts.forEach((p, k) => { const high = isHigh(k), i = land(p.t, high); if (i != null) points.push({ t: bars[i].t, p: p.p, n: k, high }); });
-  const highAt = (t: number) => { const k = pts.findIndex((q) => q.t === t); return k < 0 ? null : isHigh(k); };
+  const sideOf = (q: Pick<Pattern["points"][number], "t" | "high">) => { if (q.high !== undefined) return q.high; const k = pts.findIndex((x) => x.t === q.t); return k < 0 ? null : isHigh(k); };
+  // two sides that meet ahead (a triangle) stop where they meet, counted in bars of the found timeframe
+  const L = pattern.lines, slopeOf = (l: Pattern["lines"][number]) => (l.to.p - l.from.p) / (l.to.i - l.from.i);
+  let meet = Infinity;
+  if (L.length === 2 && L.every((l) => l.to.i > l.from.i)) {
+    const [m0, m1] = L.map(slopeOf);
+    if (Math.abs(m0 - m1) > 1e-12) { const x = (L[1].from.p - L[0].from.p + m0 * L[0].from.i - m1 * L[1].from.i) / (m0 - m1); if (x > Math.max(L[0].to.i, L[1].to.i)) meet = x; }
+  }
   const lines: PlacedPattern["lines"] = [];
-  for (const l of pattern.lines) {
+  for (const l of L) {
     const a = l.from, b = l.to;
     if (!(b.i > a.i)) continue;
-    const ib = land(b.t, highAt(b.t));
+    const ib = land(b.t, sideOf(b));
     if (ib == null) continue;
-    const slope = ((b.p - a.p) / (b.i - a.i)) * ratio, ia = land(a.t, highAt(a.t));
+    const ia = land(a.t, sideOf(a));
+    // per bar of this chart: the segment as drawn when both ends are on it, else the found slope scaled down
+    const slope = ia != null && ib > ia ? (b.p - a.p) / (ib - ia) : ((b.p - a.p) / (b.i - a.i)) * ratio;
     const start = ia != null ? { t: bars[ia].t, p: a.p } : { t: bars[0].t, p: b.p - slope * ib };
     if (!(bars[ib].t > start.t)) continue;
-    lines.push({ from: start, to: { t: bars[ib].t, p: b.p }, end: ib < n - 1 ? { t: bars[n - 1].t, p: b.p + slope * (n - 1 - ib) } : null });
+    const stop = Math.min(n - 1, Number.isFinite(meet) ? ib + Math.floor((meet - b.i) / ratio) : n - 1);
+    lines.push({ from: start, to: { t: bars[ib].t, p: b.p }, end: stop > ib ? { t: bars[stop].t, p: b.p + slope * (stop - ib) } : null });
   }
-  return points.length || lines.length ? { points, lines } : null;
+  // the breakout candle: on a smaller timeframe the last one inside it (its close is the larger candle's close)
+  let breakout: PlacedPattern["breakout"] = null;
+  const bt = pattern.confirmedT;
+  if (bt != null && pattern.breakout && bt >= bars[0].t - (same ? 0 : srcSec - tfSec)) {
+    const k = same ? from(barTimeOf(bars, bt) ?? Infinity) : from(bt + srcSec) - 1;
+    if (k >= 0 && k < n && bars[k].t >= bt) breakout = { t: bars[k].t, up: pattern.breakout === "up" };
+  }
+  return points.length || lines.length ? { points, lines, breakout } : null;
 }
 /** How many candles of `tfSec` a chart needs to reach back to `t` (with room for closed markets), between `min` and
  *  1,500, in steps of 300 so that the count does not change with every passing minute. */

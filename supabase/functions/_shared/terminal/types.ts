@@ -5,8 +5,9 @@ export type Bar = { t: number; o: number; h: number; l: number; c: number; v: nu
 
 export type PatternKind = "head_shoulders" | "inverse_head_shoulders" | "ascending_triangle" | "descending_triangle" | "rectangle";
 
-/** A point on the chart: bar index in the scanned array, that bar's time, and a price. */
-export type PatternPoint = { i: number; t: number; p: number };
+/** A point on the chart: bar index in the scanned array, that bar's time, and a price. `high` says whether a swing
+ *  point is that bar's high (true) or its low (false); the ends of a line that are not swings have none. */
+export type PatternPoint = { i: number; t: number; p: number; high?: boolean };
 export type PatternLine = { from: PatternPoint; to: PatternPoint; role: "neckline" | "resistance" | "support" };
 
 export type Pattern = {
@@ -26,6 +27,8 @@ export type Pattern = {
   /** index of the bar that closed beyond the line, when confirmed */
   confirmedAt?: number;
   breakout?: "up" | "down";
+  /** time of the bar at `confirmedAt` (indices belong to the scanned array; the time places it on any chart) */
+  confirmedT?: number;
   /** height of the shape in price, and in multiples of ATR at `knownAt` */
   height: number;
   heightAtr: number;

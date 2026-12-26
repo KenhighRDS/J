@@ -323,21 +323,27 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
     patternSeries.current = []; marks.current.pattern = [];
     const placed = pattern && bars.length ? placePattern(pattern, bars, patternSec ?? 1, tfSec ?? patternSec ?? 1) : null;
     if (pattern && placed) {
-      const add = (data: { time: UTCTimestamp; value: number }[], width: number, style: LineStyle, color: string) => {
-        const ls = c.addSeries(LineSeries, { color, lineWidth: wide(width), lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null });
+      const add = (data: { time: UTCTimestamp; value: number }[], width: number, style: LineStyle, color: string, dots = false) => {
+        const ls = c.addSeries(LineSeries, { color, lineWidth: wide(width), lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null,
+          pointMarkersVisible: dots, pointMarkersRadius: dots ? 3.5 * scale : undefined });
         ls.setData(data); patternSeries.current.push(ls);
       };
       // the outline: swing to swing, oldest first (two swings on one bar keep the later one)
       const path: { time: UTCTimestamp; value: number }[] = [];
       for (const p of placed.points) { const t = T(p.t), prev = path[path.length - 1]; if (prev && prev.time === t) prev.value = p.p; else if (!prev || t > prev.time) path.push({ time: t, value: p.p }); }
-      if (path.length > 1) add(path, 2, LineStyle.Solid, "#f5f5f7");
+      // the outline carries its own dots, so each sits exactly on its swing
+      if (path.length > 1) add(path, 2, LineStyle.Solid, "#f5f5f7", true);
       for (const l of placed.lines) {
         const data = [{ time: T(l.from.t), value: l.from.p }, { time: T(l.to.t), value: l.to.p }];
         if (l.end) data.push({ time: T(l.end.t), value: l.end.p });
         add(data, 2, LineStyle.Dashed, "#e8c468");
       }
       const hs = (pattern.kind === "head_shoulders" || pattern.kind === "inverse_head_shoulders") && pattern.points.length === 5;
-      marks.current.pattern = placed.points.map((p) => ({ time: T(p.t), position: p.high ? "aboveBar" : "belowBar", shape: "circle", color: "#f5f5f7", size: 1, text: hs ? HS_LABEL[p.n] || undefined : undefined }) as SeriesMarker<Time>);
+      // names only (the dots are on the outline): over a high, under a low
+      const names = hs ? placed.points.filter((p) => HS_LABEL[p.n]).map((p) => ({ time: T(p.t), position: p.high ? "aboveBar" : "belowBar", shape: "circle", color: "#d4d4d8", size: 0, text: HS_LABEL[p.n] }) as SeriesMarker<Time>) : [];
+      // the candle that broke out: an arrow the way it went
+      const b = placed.breakout, arrow = b ? [{ time: T(b.t), position: b.up ? "belowBar" : "aboveBar", shape: b.up ? "arrowUp" : "arrowDown", color: b.up ? C.up : C.down, size: 1, text: "Breakout" } as SeriesMarker<Time>] : [];
+      marks.current.pattern = [...names, ...arrow];
     }
     setMarks();
     // eslint-disable-next-line react-hooks/exhaustive-deps

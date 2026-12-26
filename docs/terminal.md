@@ -123,8 +123,9 @@ or later for auto trading. Nothing was sent to the broker."), and Settings asks 
 Pick one timeframe, press Scan. J reads the closed candles of every symbol in your watchlist on that timeframe and lists
 head and shoulders (and inverse), ascending and descending triangles, and rectangles. Click a row and the chart takes
 that symbol and timeframe, moves to the candles of the shape, and comes into view if the page had scrolled away from it.
-The shape is drawn as a white outline through its swing points, with its neckline or sides as dashed amber lines; a
-head and shoulders has its shoulders and head named. The label in the corner of the chart says which shape it is, and
+The shape is drawn as a white outline with a dot on each swing point, with its neckline or sides as dashed amber lines;
+a head and shoulders has its shoulders and head named. A triangle's sides stop where they meet. Once a shape has broken
+out, an arrow marks the candle that closed through its line (green up, red down). The label in the corner of the chart says which shape it is, and
 its cross takes the shape off again.
 
 The shape stays on that symbol's charts when you go down a timeframe (found on H4, it shows on H1, M15 and M1 too, with
@@ -135,7 +136,9 @@ when even that does not reach (an old D1 shape on M1), the part inside those can
 than the one it was found on it is not shown, and it comes back when you go back down.
 
 Rules, all measured in ATR so they mean the same on gold and on EURUSD, are in `src/lib/terminal/patterns.ts`
-(`PATTERN_RULES`). Shapes are built from swing points that are only known a few bars after they happen, and the scan
+(`PATTERN_RULES`). A flat side (a rectangle's two, a triangle's one) must stay within the tolerance from its first touch
+to its last, so a gentle channel or a symmetrical triangle is not listed as one. A shape that has broken out is never
+listed again redrawn over its own breakout. Shapes are built from swing points that are only known a few bars after they happen, and the scan
 never uses the candle that is still forming, so a listed shape does not redraw itself later.
 
 It is a screen, not a signal. Published studies find these shapes predict weakly, and a random price series prints them

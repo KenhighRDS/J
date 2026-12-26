@@ -488,3 +488,70 @@ test("patterns: too little data and bad options", () => {
   scanPatterns(HS);
   assert.deepEqual(HS, copy);
 });
+
+// ---- found by fuzzing random walks: each shape says which side every point is on, a shape never comes back after
+// its breakout, and a flat side is flat ----
+function fuzzRng(seed: number) { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+function walk(seed: number, n: number): Bar[] {
+  const r = fuzzRng(seed); let c = 100, drift = 0; const out: Bar[] = [];
+  for (let i = 0; i < n; i++) {
+    if (i % 40 === 0) drift = (r() - 0.5) * 0.3;
+    const o = c; c = o + drift + (r() - 0.5) * 2;
+    out.push({ t: 1_700_000_000 + i * 3600, o, h: Math.max(o, c) + r() * 0.8, l: Math.min(o, c) - r() * 0.8, c, v: 1 });
+  }
+  return out;
+}
+const SEEDS = Array.from({ length: 300 }, (_, k) => k + 1);
+
+test("fuzz: every point says whether it is a high or a low, and sits on that bar's high or low", () => {
+  let checked = 0;
+  for (const seed of SEEDS) {
+    const bars = walk(seed, 400);
+    for (const p of scanPatterns(bars)) for (const q of p.points) {
+      assert.equal(typeof q.high, "boolean", `${p.kind} seed ${seed}`);
+      assert.equal(q.p, q.high ? bars[q.i].h : bars[q.i].l, `${p.kind} seed ${seed} point ${q.i}`);
+      checked++;
+    }
+  }
+  assert.ok(checked > 400, `only ${checked} points checked`);
+});
+
+test("fuzz: a shape is never listed again over its own breakout", () => {
+  for (const seed of [72, 200, 58, 225, ...SEEDS]) {
+    const bars = walk(seed, 400);
+    for (let end = 200; end <= 400; end += 10) {
+      const list = scanPatterns(bars.slice(0, end));
+      for (const a of list) for (const b of list) {
+        if (a === b || a.kind !== b.kind || a.confirmedAt === undefined) continue;
+        assert.ok(!(b.startIndex <= a.confirmedAt && a.confirmedAt <= b.endIndex), `${a.kind} seed ${seed} at ${end}: ${b.state} shape spans the breakout at ${a.confirmedAt}`);
+      }
+    }
+  }
+});
+
+test("fuzz: a shape rebuilt over a breakout does not come back once the broken shape has aged out", () => {
+  for (const seed of [72, 200, 58, 225, ...SEEDS.slice(0, 120)]) {
+    const bars = walk(seed, 400), breaks: Pattern[] = [];
+    for (let end = 120; end <= 400; end += 3) for (const p of scanPatterns(bars.slice(0, end))) {
+      if (p.confirmedAt !== undefined && !breaks.some((x) => x.kind === p.kind && x.confirmedAt === p.confirmedAt)) breaks.push(p);
+      for (const x of breaks) {
+        if (x.kind !== p.kind || x.startIndex === p.startIndex && x.endIndex === p.endIndex) continue;
+        assert.ok(!(p.startIndex <= x.confirmedAt! && x.confirmedAt! <= p.endIndex), `${p.kind} seed ${seed} at ${end}`);
+      }
+    }
+  }
+});
+
+test("fuzz: the flat side of a triangle and both sides of a rectangle move less than the tolerance from first to last touch", () => {
+  for (const seed of [66, ...SEEDS]) {
+    for (const p of scanPatterns(walk(seed, 400))) {
+      if (p.kind === "head_shoulders" || p.kind === "inverse_head_shoulders") continue;
+      const a = p.height / p.heightAtr, tol = PATTERN_RULES.flatTolAtr * a + 1e-9;
+      const sides: boolean[] = p.kind === "rectangle" ? [true, false] : [p.kind === "ascending_triangle"];
+      for (const high of sides) {
+        const touch = p.points.filter((q) => q.high === high);
+        assert.ok(Math.abs(touch[touch.length - 1].p - touch[0].p) <= tol, `${p.kind} seed ${seed}: flat side drifts ${(Math.abs(touch[touch.length - 1].p - touch[0].p) / a).toFixed(2)} ATR`);
+      }
+    }
+  }
+});

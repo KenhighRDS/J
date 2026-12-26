@@ -297,7 +297,7 @@ test("placePattern: on its own timeframe the points and lines stay where they we
   assert.ok(Math.abs(l.end!.p - 2.7) < 1e-9, "0.1 per candle for 3 more candles");
 });
 
-test("placePattern: on M15 each swing sits on the candle that made it, and lines keep their slope per H4 candle", () => {
+test("placePattern: on M15 each swing sits on the candle that made it, and lines run on along the segment drawn", () => {
   const bars = m15(10, (k) => (k * 3) % 16, (k) => (k * 5 + 2) % 16);
   const pattern = { points: [{ i: 2, t: 2 * H4, p: 110 }, { i: 4, t: 4 * H4, p: 90 }, { i: 6, t: 6 * H4, p: 110 }], lines: [{ from: { i: 4, t: 4 * H4, p: 90 }, to: { i: 6, t: 6 * H4, p: 94 }, role: "neckline" as const }] };
   const out = placePattern(pattern, bars, H4, M15)!;
@@ -306,9 +306,9 @@ test("placePattern: on M15 each swing sits on the candle that made it, and lines
   const l = out.lines[0], last = bars[bars.length - 1];
   assert.equal(l.from.t, 4 * H4 + 6 * M15);   // the trough's own M15 candle (a line end that is a low follows the low)
   assert.equal(l.end!.t, last.t);
-  // 2 per H4 candle is 2/16 per M15 candle, counted from the M15 candle of the line's second point
-  const ib = bars.findIndex((b) => b.t === l.to.t);
-  assert.ok(Math.abs(l.end!.p - (94 + (2 / 16) * (bars.length - 1 - ib))) < 1e-9);
+  // the extension continues the segment between the two M15 candles, so the line does not bend at its second point
+  const ia = bars.findIndex((b) => b.t === l.from.t), ib = bars.findIndex((b) => b.t === l.to.t);
+  assert.ok(Math.abs(l.end!.p - (94 + (4 / (ib - ia)) * (bars.length - 1 - ib))) < 1e-9);
 });
 
 test("placePattern: what lies before the first candle is left out; a line from there starts at the first candle", () => {
@@ -333,4 +333,33 @@ test("candlesToReach: enough candles to reach back, in steps of 300, from 600 to
   assert.equal(candlesToReach(0, 400 * M15, M15), 900);   // 400 * 1.6 + 60 = 700, up to 900
   assert.equal(candlesToReach(0, 5000 * M15, M15), 1500);
   assert.equal(candlesToReach(10, 5, M15), 600);
+});
+
+test("placePattern: a stored side wins over the guess from neighbours", () => {
+  const bars = m15(4, () => 3, () => 9);
+  // two lows in a row (a rectangle's touches do not alternate): the second is lower than nothing, yet still a low
+  const pattern = { points: [{ i: 1, t: 1 * H4, p: 90, high: false }, { i: 2, t: 2 * H4, p: 90.5, high: false }], lines: [] };
+  const out = placePattern(pattern, bars, H4, M15)!;
+  assert.deepEqual(out.points.map((p) => [p.high, (p.t % H4) / M15]), [[false, 9], [false, 9]]);
+});
+
+test("placePattern: a triangle's two sides stop where they meet instead of crossing", () => {
+  const bars = Array.from({ length: 40 }, (_, i) => ({ t: i * H4, o: 1, h: 2, l: 0, c: 1, v: 1 }));
+  const pattern = { points: [], lines: [
+    { from: { i: 0, t: 0, p: 10 }, to: { i: 10, t: 10 * H4, p: 10 }, role: "resistance" as const },
+    { from: { i: 0, t: 0, p: 0 }, to: { i: 10, t: 10 * H4, p: 5 }, role: "support" as const },
+  ] };
+  const out = placePattern(pattern, bars, H4, H4)!;
+  // the support rises 0.5 a bar and meets 10 at bar 20
+  assert.deepEqual(out.lines.map((l) => l.end!.t / H4), [20, 20]);
+  assert.ok(Math.abs(out.lines[1].end!.p - 10) < 1e-9);
+});
+
+test("placePattern: the breakout candle, on its own timeframe and on smaller candles", () => {
+  const h4 = Array.from({ length: 10 }, (_, i) => ({ t: i * H4, o: 1, h: 2, l: 0, c: 1, v: 1 }));
+  const shape = { points: [{ i: 2, t: 2 * H4, p: 2, high: true }], lines: [], confirmedT: 6 * H4, breakout: "down" as const };
+  assert.deepEqual(placePattern(shape, h4, H4, H4)!.breakout, { t: 6 * H4, up: false });
+  // on M15 the arrow goes on the last M15 candle of that H4 candle: its close is the one that broke out
+  assert.deepEqual(placePattern(shape, m15(10, () => 0, () => 1), H4, M15)!.breakout, { t: 6 * H4 + 15 * M15, up: false });
+  assert.equal(placePattern({ ...shape, confirmedT: undefined }, h4, H4, H4)!.breakout, null);
 });
