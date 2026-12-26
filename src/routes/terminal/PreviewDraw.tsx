@@ -1,13 +1,15 @@
 // Development only: a chart with drawn prices (not market data) to try the drawing tools and the share picture on.
 //   /__preview/draw            300 hourly candles, two timeframes, a trade with stop and target
 //   /__preview/draw?bars=0     the empty state      ?live=1  the last candle ticks every second
+//   /__preview/draw?pattern=1  a head and shoulders "found" on H1, shown on H1 and on M15
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Chart, type ChartLine, type ChartView, type IndicatorKey } from "./Chart";
 import { DrawLayer, DrawTools } from "./Draw";
 import { ShareChart } from "./ShareChart";
 import { DRAW_COLORS, tidy, type Drawing, type Tool } from "../../lib/terminal/draw";
-import type { Bar } from "../../lib/terminal/types";
+import type { Bar, Pattern } from "../../lib/terminal/types";
+import { TF_SECONDS } from "../../lib/terminal/math";
 
 const KEY = "jt.preview.draw";
 const END = Date.UTC(2026, 11, 14, 18, 0) / 1000;   // the last hourly candle opens 14 Dec 2026, 18:00
@@ -31,6 +33,19 @@ function hourly(q: Bar[]): Bar[] {
   return out;
 }
 
+/** A made-up head and shoulders on the hourly candles: five stretches of the last 100 hours, each giving its highest
+ *  high or its lowest low in turn (real swings of the drawn prices, so the marks sit where they should). */
+function shape(h: Bar[]): Pattern | null {
+  const n = h.length;
+  if (n < 100) return null;
+  const points = [0, 1, 2, 3, 4].map((k) => {
+    const from = n - 100 + k * 18, part = h.slice(from, from + 18), hi = k % 2 === 0;
+    const j = part.reduce((best, b, i) => ((hi ? b.h > part[best].h : b.l < part[best].l) ? i : best), 0);
+    return { i: from + j, t: part[j].t, p: hi ? part[j].h : part[j].l };
+  });
+  return { kind: "head_shoulders", state: "forming", bias: "bearish", points, lines: [{ from: points[1], to: points[3], role: "neckline" }], startIndex: points[0].i, endIndex: points[4].i, knownAt: points[4].i + 3, height: 10 } as unknown as Pattern;
+}
+
 export default function PreviewDraw() {
   const [params] = useSearchParams();
   const count = Number(params.get("bars") ?? 300), live = params.get("live") === "1";
@@ -45,6 +60,7 @@ export default function PreviewDraw() {
     return [...list.slice(0, -1), { ...last, c, h: Math.max(last.h, c), l: Math.min(last.l, c) }];
   }, [base, tf, nudge]);
 
+  const pattern = useMemo(() => (params.get("pattern") === "1" ? shape(hourly(base)) : null), [params, base]);
   const [items, setItems] = useState<Drawing[]>(() => { try { return tidy(JSON.parse(localStorage.getItem(KEY) ?? "[]")); } catch { return []; } });
   useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(items)); } catch { /* private mode */ } }, [items]);
   const [tool, setTool] = useState<Tool>("none");
@@ -76,12 +92,13 @@ export default function PreviewDraw() {
           <button type="button" onClick={() => setSharing(true)} className="focus-ring ml-auto h-8 rounded-[9px] border border-border px-2.5 text-[13px] text-text hover:bg-surface-2">Share</button>
         </header>
         <div className="min-h-0 flex-1">
-          <Chart bars={bars} digits={2} tick={0.01} lines={lines} indicators={indicators} view={view} message={bars.length ? null : "No candles yet."}>
-            <DrawLayer view={view} items={items} onChange={setItems} tool={tool} color={color} onToolDone={() => setTool("none")} />
+          <Chart bars={bars} digits={2} tick={0.01} lines={lines} indicators={indicators} view={view} message={bars.length ? null : "No candles yet."}
+            pattern={pattern} patternSec={TF_SECONDS.H1} tfSec={TF_SECONDS[tf]}>
+            <DrawLayer view={view} items={items} onChange={setItems} tool={tool} color={color} onToolDone={() => setTool("none")} bars={bars} pip={0.1} />
           </Chart>
         </div>
       </div>
-      {sharing ? <ShareChart symbol="XAUUSD" tf={tf} bars={bars} digits={2} tick={0.01} lines={lines} indicators={indicators} pattern={null} drawings={items} onClose={() => setSharing(false)} /> : null}
+      {sharing ? <ShareChart symbol="XAUUSD" tf={tf} bars={bars} digits={2} tick={0.01} lines={lines} indicators={indicators} pattern={pattern} patternSec={TF_SECONDS.H1} pip={0.1} drawings={items} onClose={() => setSharing(false)} /> : null}
     </div>
   );
 }

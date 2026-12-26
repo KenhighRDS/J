@@ -1,5 +1,5 @@
 // Pure rules of the terminal page: pips and risk, lot steps, what an order's status means, merging live bars.
-import type { Bar } from "./types.ts";
+import type { Bar, Pattern } from "./types.ts";
 import { guessPipSize } from "../backtest.ts";
 
 export type SymbolInfo = {
@@ -354,6 +354,57 @@ export function timeOfIndex(bars: readonly Bar[], i: number): number {
 export function barTimeOf(bars: readonly Bar[], t: number | null | undefined): number | null {
   if (t == null || !bars.length || !Number.isFinite(t) || t < bars[0].t) return null;
   return bars[Math.min(bars.length - 1, Math.max(0, Math.floor(indexOfTime(bars, t) + 1e-9)))].t;
+}
+/** Seconds in one candle of each timeframe. */
+export const TF_SECONDS: Readonly<Record<string, number>> = { M1: 60, M5: 300, M15: 900, M30: 1800, H1: 3600, H4: 14400, D1: 86400, W1: 604800 };
+
+type At = { t: number; p: number };
+export type PlacedPattern = { points: (At & { n: number; high: boolean })[]; lines: { from: At; to: At; end: At | null }[] };
+
+/** A pattern found on candles of `srcSec` seconds, placed on `bars` of `tfSec` seconds (the same or smaller).
+ *  On smaller candles each swing point moves to the candle that made that high (or low) inside the larger one. A line
+ *  keeps the slope it has per larger candle, counted in smaller candles (so a weekend does not bend it), and runs on to
+ *  the newest candle; one that starts before the first candle is drawn from there. Points before the first candle are
+ *  left out. Null when nothing of it can be drawn. */
+export function placePattern(pattern: Pick<Pattern, "points" | "lines">, bars: readonly Bar[], srcSec: number, tfSec: number): PlacedPattern | null {
+  const n = bars.length;
+  if (!n || !(srcSec > 0) || !(tfSec > 0) || tfSec > srcSec) return null;
+  const same = srcSec === tfSec, ratio = tfSec / srcSec, pts = pattern.points;
+  const isHigh = (i: number) => { const p = pts[i], prev = pts[i - 1], next = pts[i + 1]; return prev ? p.p > prev.p : next ? p.p > next.p : true; };
+  /** index of the first bar at or after t */
+  const from = (t: number) => { let lo = 0, hi = n; while (lo < hi) { const m = (lo + hi) >> 1; if (bars[m].t < t) lo = m + 1; else hi = m; } return lo; };
+  /** the index of the bar a moment of the larger timeframe lands on: the extreme one inside that larger candle */
+  const land = (t: number, high: boolean | null): number | null => {
+    if (t < bars[0].t - (same ? 0 : srcSec - tfSec)) return null;
+    if (same) { const tt = barTimeOf(bars, t); return tt == null ? null : from(tt); }
+    let best = -1;
+    for (let i = from(t); i < n && bars[i].t < t + srcSec; i++) {
+      if (best < 0) { best = i; if (high == null) break; continue; }
+      if (high ? bars[i].h > bars[best].h : bars[i].l < bars[best].l) best = i;
+    }
+    return best < 0 ? null : best;
+  };
+  const points: PlacedPattern["points"] = [];
+  pts.forEach((p, k) => { const high = isHigh(k), i = land(p.t, high); if (i != null) points.push({ t: bars[i].t, p: p.p, n: k, high }); });
+  const highAt = (t: number) => { const k = pts.findIndex((q) => q.t === t); return k < 0 ? null : isHigh(k); };
+  const lines: PlacedPattern["lines"] = [];
+  for (const l of pattern.lines) {
+    const a = l.from, b = l.to;
+    if (!(b.i > a.i)) continue;
+    const ib = land(b.t, highAt(b.t));
+    if (ib == null) continue;
+    const slope = ((b.p - a.p) / (b.i - a.i)) * ratio, ia = land(a.t, highAt(a.t));
+    const start = ia != null ? { t: bars[ia].t, p: a.p } : { t: bars[0].t, p: b.p - slope * ib };
+    if (!(bars[ib].t > start.t)) continue;
+    lines.push({ from: start, to: { t: bars[ib].t, p: b.p }, end: ib < n - 1 ? { t: bars[n - 1].t, p: b.p + slope * (n - 1 - ib) } : null });
+  }
+  return points.length || lines.length ? { points, lines } : null;
+}
+/** How many candles of `tfSec` a chart needs to reach back to `t` (with room for closed markets), between `min` and
+ *  1,500, in steps of 300 so that the count does not change with every passing minute. */
+export function candlesToReach(t: number, newest: number, tfSec: number, min = 600): number {
+  if (!(tfSec > 0) || !(newest > t)) return min;
+  return Math.max(min, Math.min(1500, Math.ceil((((newest - t) / tfSec) * 1.6 + 60) / 300) * 300));
 }
 /** The bars to show so that a stretch of time is in view with room around it: the newest bar stays in sight when the
  *  stretch ends near it. Null when the stretch lies before the first bar. */

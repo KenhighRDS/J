@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { Chart, type ChartLine, type ChartTrade, type ChartView, type IndicatorKey } from "./Chart";
 import type { Bar, Pattern } from "../../lib/terminal/types";
-import { fmtPrice } from "../../lib/terminal/math";
+import { fmtPrice, TF_SECONDS } from "../../lib/terminal/math";
 import { paint, type Drawing } from "../../lib/terminal/draw";
 import { Button, Sheet } from "../../components/ui";
 import { canDownloadDirectly, downloadDataUrl, sharePng } from "../../lib/share";
@@ -49,7 +49,7 @@ async function photograph(view: RefObject<ChartView | null>, w: number, alive: (
   return null;
 }
 
-type Shown = { symbol: string; tf: string; price: string; time: string; drawings: Drawing[] };
+type Shown = { symbol: string; tf: string; price: string; time: string; drawings: Drawing[]; pip?: number; unit?: "pips" | "pct" };
 function compose(f: (typeof FORMATS)[number], shot: HTMLCanvasElement, view: ChartView, s: Shown): string {
   const L = layout(f), cv = document.createElement("canvas");
   cv.width = L.w; cv.height = L.h;
@@ -79,7 +79,7 @@ function compose(f: (typeof FORMATS)[number], shot: HTMLCanvasElement, view: Cha
   ctx.drawImage(shot, C.x, C.y, C.w, C.h);
   ctx.save();
   ctx.translate(C.x, C.y);
-  paint(ctx, s.drawings, view.toXY, { scale: SCALE, w: plot.w, h: plot.h });
+  paint(ctx, s.drawings, view.toXY, { scale: SCALE, w: plot.w, h: plot.h, pip: s.pip, unit: s.unit });
   ctx.restore();
 
   // footer: the mark and the one line that has to be there
@@ -95,6 +95,8 @@ function compose(f: (typeof FORMATS)[number], shot: HTMLCanvasElement, view: Cha
 
 export function ShareChart(props: {
   symbol: string; tf: string; bars: Bar[]; digits: number; tick: number; lines: ChartLine[]; indicators: IndicatorKey[]; pattern: Pattern | null; drawings: Drawing[]; trades?: ChartTrade[];
+  /** seconds in a candle of the timeframe the pattern was found on; how long and short boxes tell distances */
+  patternSec?: number; pip?: number; unit?: "pips" | "pct";
   /** the stretch of bars the chart shows on screen: the picture shows the same */
   range?: { from: number; to: number } | null; onClose: () => void;
 }) {
@@ -102,6 +104,7 @@ export function ShareChart(props: {
   // the picture is of the moment the dialog opened: a price ticking underneath must not redraw it every second
   const [snap] = useState(() => ({
     symbol: props.symbol, tf: props.tf, bars: props.bars, digits: props.digits, tick: props.tick, indicators: props.indicators, pattern: props.pattern, drawings: props.drawings, trades: props.trades ?? [], range: props.range ?? null,
+    patternSec: props.patternSec, pip: props.pip ?? 0, unit: props.unit ?? "pips",
     // price levels only: the notes beside them go, lot sizes come off the labels ("Buy 0.10" becomes "Buy"), and a change still on its way is left out
     lines: props.lines.filter((l) => l.tone !== "ghost").map((l): ChartLine => ({ id: l.id, price: l.price, tone: l.tone, label: l.label.replace(/\s+\d+(?:[.,]\d+)?\s*$/, ""), draggable: false })),
   }));
@@ -122,7 +125,7 @@ export function ShareChart(props: {
   useEffect(() => {
     if (!lastBar || !pending) return;
     let alive = true;
-    const shown: Shown = { symbol: snap.symbol, tf: snap.tf, price: fmtPrice(lastBar.c, snap.digits), time: when(lastBar.t).text, drawings: snap.drawings };
+    const shown: Shown = { symbol: snap.symbol, tf: snap.tf, price: fmtPrice(lastBar.c, snap.digits), time: when(lastBar.t).text, drawings: snap.drawings, pip: snap.pip, unit: snap.unit };
     photograph(view, L.chart.w, () => alive, `${shown.symbol}${shown.tf}${shown.price}${shown.time}J Analysis, not advice.`)
       .then((shot) => { if (alive) { const url = shot && view.current ? compose(f, shot, view.current, shown) : null; setMade((m) => ({ ...m, [format]: url })); } })
       .catch(() => { if (alive) setMade((m) => ({ ...m, [format]: null })); });
@@ -186,7 +189,7 @@ export function ShareChart(props: {
         {/* the chart the picture is taken of: out of sight, out of reach, at the size of the picture's chart area */}
         {pending ? (
           <div key={format} aria-hidden inert style={{ position: "fixed", left: -20000, top: 0, width: L.chart.w, height: L.chart.h, pointerEvents: "none" }}>
-            <Chart bars={snap.bars} digits={snap.digits} tick={snap.tick} lines={snap.lines} indicators={snap.indicators} pattern={snap.pattern} trades={snap.trades} view={view} range={snap.range} scale={SCALE} />
+            <Chart bars={snap.bars} digits={snap.digits} tick={snap.tick} lines={snap.lines} indicators={snap.indicators} pattern={snap.pattern} patternSec={snap.patternSec} tfSec={TF_SECONDS[snap.tf]} trades={snap.trades} view={view} range={snap.range} scale={SCALE} />
           </div>
         ) : null}
       </div>

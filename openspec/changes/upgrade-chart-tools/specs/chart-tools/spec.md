@@ -76,7 +76,8 @@ smaller, until it is closed. On a larger timeframe it SHALL NOT be shown.
 ### Requirement: A pattern placed on smaller candles
 
 On a smaller timeframe each swing point SHALL sit at the high (or low) of the candle that made it within the larger
-candle, and the pattern's dashed lines SHALL keep their slope per unit of time, running on to the newest candle.
+candle, and the pattern's dashed lines SHALL keep the slope they have per candle of the timeframe it was found on
+(counted in smaller candles, so closed markets do not bend them), running on to the newest candle.
 
 #### Scenario: Marks on the right candle
 - **WHEN** an H4 swing high is shown on M15

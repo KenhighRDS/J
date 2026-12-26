@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useCandles, type TerminalApi, type Tf } from "../../lib/terminal/api";
 import type { Drawing, Tool } from "../../lib/terminal/draw";
-import { fmtPrice, mergeTail, toBars, type SymbolInfo } from "../../lib/terminal/math";
+import { candlesToReach, fmtPrice, mergeTail, pipSizeOf, TF_SECONDS, toBars, type SymbolInfo, type Unit } from "../../lib/terminal/math";
 import type { Pattern } from "../../lib/terminal/types";
 import { Chart, type ChartFocus, type ChartLine, type ChartPosition, type ChartTrade, type ChartView, type IndicatorKey } from "./Chart";
 import { DrawLayer } from "./Draw";
@@ -12,15 +12,22 @@ import { ShareChart } from "./ShareChart";
 
 export type Cell = { symbol: string | null; tf: Tf };
 
-export function ChartCell({ api, cell, linked, sym, tail, indicators, lines, onMove, pattern, onPatternClose, focus, trades, positions, drawings, onDraw, tool, color, onToolDone, active, multi, onActivate, emptyText, sharing, onShareClose }: {
+export function ChartCell({ api, cell, linked, sym, tail, indicators, lines, onMove, pattern, patternTf, onPatternClose, focus, trades, positions, drawings, onDraw, tool, color, onToolDone, active, multi, onActivate, emptyText, sharing, onShareClose, unit = "pips" }: {
   api: TerminalApi; cell: Cell; linked: boolean; sym: SymbolInfo | undefined; tail: number[][] | undefined;
   indicators: IndicatorKey[]; lines: ChartLine[]; onMove: (id: string, price: number) => void; pattern: Pattern | null; onPatternClose: () => void;
+  /** the timeframe the pattern was found on: this chart's, or a larger one */
+  patternTf?: Tf;
   focus: ChartFocus | null; trades: ChartTrade[]; positions: ChartPosition[];
   drawings: Drawing[]; onDraw: (items: Drawing[]) => void; tool: Tool; color: string; onToolDone: () => void;
   /** the chart the header, the ticket and the drawing tools act on */
   active: boolean; multi: boolean; onActivate: () => void; emptyText: string; sharing: boolean; onShareClose: () => void;
+  /** how distances read on this chart's long and short boxes */
+  unit?: Unit;
 }) {
-  const { bars: loaded, loading, error } = useCandles(linked ? cell.symbol : null, cell.tf, api);
+  // a pattern from a larger timeframe: ask for enough candles to reach back to its first point
+  const tfSec = TF_SECONDS[cell.tf], patternSec = TF_SECONDS[patternTf ?? cell.tf] ?? tfSec, first = pattern?.points[0]?.t;
+  const want = useMemo(() => (first != null && patternSec > tfSec ? candlesToReach(first, Date.now() / 1000, tfSec) : 600), [first, patternSec, tfSec]);
+  const { bars: loaded, loading, error } = useCandles(linked ? cell.symbol : null, cell.tf, api, want);
   const bars = useMemo(() => (loaded.length && tail?.length ? mergeTail(loaded, toBars(tail)) : loaded), [loaded, tail]);
   const view = useRef<ChartView | null>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -52,13 +59,15 @@ export function ChartCell({ api, cell, linked, sym, tail, indicators, lines, onM
         </div>
       ) : null}
       <div className="relative min-h-0 flex-1">
-        <Chart bars={bars} digits={digits} tick={tick} lines={lines} onMove={onMove} indicators={indicators} pattern={pattern} message={message} view={view} focus={focus} trades={trades} positions={positions}>
-          <DrawLayer view={view} items={drawings} onChange={onDraw} tool={active ? tool : "none"} color={color} onToolDone={onToolDone} />
+        <Chart bars={bars} digits={digits} tick={tick} lines={lines} onMove={onMove} indicators={indicators} pattern={pattern} patternSec={patternSec} tfSec={tfSec} message={message} view={view} focus={focus} trades={trades} positions={positions}>
+          <DrawLayer view={view} items={drawings} onChange={onDraw} tool={active ? tool : "none"} color={color} onToolDone={onToolDone}
+            bars={bars} pip={pipSizeOf(sym ?? (cell.symbol ? { s: cell.symbol, digits: null } : undefined))} unit={unit} />
         </Chart>
         {pattern && bars.length ? (
           <div className="absolute right-[78px] top-2 z-[4] flex max-w-[calc(100%-96px)] items-center gap-1 rounded-[9px] border border-border bg-black/90 py-0.5 pl-2.5 pr-0.5 text-[12px]">
             <span className="min-w-0 truncate text-text">{patternName[pattern.kind]}</span>
             <span className={`shrink-0 ${pattern.state === "forming" ? "text-chrome-2" : pattern.breakout === "up" ? "text-buy" : "text-sell"}`}>{patternState(pattern).toLowerCase()}</span>
+            {patternTf && patternTf !== cell.tf ? <span className="shrink-0 text-muted">on {patternTf}</span> : null}
             <button type="button" onClick={onPatternClose} aria-label="Take the shape off the chart" title="Take the shape off the chart"
               className="focus-ring grid h-6 w-6 shrink-0 place-items-center rounded-[7px] text-muted hover:bg-surface-2 hover:text-text">
               <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden><path d="M2 2l6 6M8 2l-6 6" /></svg>
@@ -66,7 +75,7 @@ export function ChartCell({ api, cell, linked, sym, tail, indicators, lines, onM
           </div>
         ) : null}
       </div>
-      {sharing && cell.symbol ? <ShareChart symbol={cell.symbol} tf={cell.tf} bars={bars} digits={digits} tick={tick} lines={lines} indicators={indicators} pattern={pattern} trades={trades} drawings={drawings} range={view.current?.range() ?? null} onClose={onShareClose} /> : null}
+      {sharing && cell.symbol ? <ShareChart symbol={cell.symbol} tf={cell.tf} bars={bars} digits={digits} tick={tick} lines={lines} indicators={indicators} pattern={pattern} patternSec={patternSec} pip={pipSizeOf(sym ?? { s: cell.symbol, digits: null })} unit={unit} trades={trades} drawings={drawings} range={view.current?.range() ?? null} onClose={onShareClose} /> : null}
     </div>
   );
 }

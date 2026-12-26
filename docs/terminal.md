@@ -127,6 +127,13 @@ The shape is drawn as a white outline through its swing points, with its necklin
 head and shoulders has its shoulders and head named. The label in the corner of the chart says which shape it is, and
 its cross takes the shape off again.
 
+The shape stays on that symbol's charts when you go down a timeframe (found on H4, it shows on H1, M15 and M1 too, with
+"on H4" in its label), until you take it off. On the smaller candles each mark sits on the candle that made that high or
+low, and the dashed lines keep the slope they had per H4 candle, counted in smaller candles so a weekend does not bend
+them; they run on to the newest candle. The chart asks MT5 for enough candles to reach the shape's start, up to 1,500;
+when even that does not reach (an old D1 shape on M1), the part inside those candles is drawn. On a larger timeframe
+than the one it was found on it is not shown, and it comes back when you go back down.
+
 Rules, all measured in ATR so they mean the same on gold and on EURUSD, are in `src/lib/terminal/patterns.ts`
 (`PATTERN_RULES`). Shapes are built from swing points that are only known a few bars after they happen, and the scan
 never uses the candle that is still forming, so a listed shape does not redraw itself later.
@@ -168,17 +175,28 @@ Spreads are Dukascopy's; a broker's differ, the ranking mostly holds.
 
 ## Drawing on the chart
 
-"Draw" opens the tools: pen, straight line, level, box, text and an eraser, in five colours, with undo and clear. Drawings are tied to time and price, so they stay on their candles when the chart moves or the timeframe changes. They are saved per symbol for your account and show in every window and layout of that symbol. Up to 400 per symbol.
+"Draw" opens the tools: pen, straight line, level, box, text, long position, short position and an eraser, in twelve colours, with undo and clear. Drawings are tied to time and price, so they stay on their candles when the chart moves or the timeframe changes. They are saved per symbol for your account and show in every window and layout of that symbol. Up to 400 per symbol.
 
 With no tool in hand a drawing can be changed:
 
 - Click it to select it. A line shows a grip at each end, a box at each corner, a level in its middle.
 - Drag the drawing to move it; drag a grip to reshape it (the other end of a line, or the opposite corner of a box, stays put).
 - The small bar at the bottom of the chart changes its colour or deletes it. Delete or Backspace deletes it too; Escape lets it go.
+  The first swatch of a row opens the system colour picker, for any colour.
+- A box has two rows there: Line, its outline, and Fill, its inside, with how strongly it is filled (none, faint 10%,
+  medium 25%, strong 45%). A box drawn before fills had a choice keeps its old look (its line colour at 8%) until its
+  fill is changed; picking a fill colour for it starts at medium.
 - Click a text twice (or press Edit) to change its words.
 - Undo takes back the last change of any kind (a new drawing, a move, a delete, Clear all), up to 60 steps per symbol while the page is open.
 
 A click on empty chart still scrolls the chart as before. The stop, target and order handles keep their own drag.
+
+**Long and short position.** Pick the tool and click the entry price: a box appears with a target on the winning side
+and a stop on the other, the stop 1.5 times the average range of the last 14 candles away, the target twice that, 20
+candles wide. It shows the target and stop in pips (percent on Bybit) and the reward to risk, like the box of an open
+trade. Select it and drag the grips on its left edge (target, entry, stop) or the one on its right end; drag the box to
+move it. The stop cannot cross to the winning side of the entry, nor the target to the losing side. It is a drawing: it
+never sends an order, is saved with the symbol's other drawings and shows on every timeframe.
 
 ## Trades on the chart
 

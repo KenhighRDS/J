@@ -275,3 +275,62 @@ test("the focus list finds the six markets under each broker's names", () => {
   assert.deepEqual(focusSymbols(["EURUSD", "EURUSD.pro", "USDJPY", "XAUUSD"]), ["XAUUSD", "EURUSD", "USDJPY"], "one of each, what the broker lacks is left out");
   assert.deepEqual(focusSymbols(["BTCUSDT", "ETHUSDT"]), [], "a Bybit list has none of them");
 });
+
+// ---- a pattern found on a larger timeframe, placed on smaller candles ----
+import { candlesToReach, placePattern, TF_SECONDS } from "../src/lib/terminal/math.ts";
+
+const H4 = TF_SECONDS.H4, M15 = TF_SECONDS.M15;
+/** 16 M15 candles per H4 candle; in H4 candle k the highest high sits in its candle `top(k)` and the lowest low in `bottom(k)` */
+const m15 = (h4Count: number, top: (k: number) => number, bottom: (k: number) => number) =>
+  Array.from({ length: h4Count * 16 }, (_, j) => {
+    const k = Math.floor(j / 16), r = j % 16;
+    return { t: k * H4 + r * M15, o: 100, h: r === top(k) ? 110 : 101, l: r === bottom(k) ? 90 : 99, c: 100, v: 1 };
+  });
+
+test("placePattern: on its own timeframe the points and lines stay where they were found", () => {
+  const bars = Array.from({ length: 10 }, (_, i) => ({ t: i * H4, o: 1, h: 2, l: 0, c: 1, v: 1 }));
+  const pattern = { points: [{ i: 2, t: 2 * H4, p: 2 }, { i: 4, t: 4 * H4, p: 0 }, { i: 6, t: 6 * H4, p: 2 }], lines: [{ from: { i: 2, t: 2 * H4, p: 2 }, to: { i: 6, t: 6 * H4, p: 2.4 }, role: "resistance" as const }] };
+  const out = placePattern(pattern, bars, H4, H4)!;
+  assert.deepEqual(out.points.map((p) => [p.t / H4, p.high]), [[2, true], [4, false], [6, true]]);
+  const l = out.lines[0];
+  assert.deepEqual([l.from, l.to, l.end!.t], [{ t: 2 * H4, p: 2 }, { t: 6 * H4, p: 2.4 }, 9 * H4]);
+  assert.ok(Math.abs(l.end!.p - 2.7) < 1e-9, "0.1 per candle for 3 more candles");
+});
+
+test("placePattern: on M15 each swing sits on the candle that made it, and lines keep their slope per H4 candle", () => {
+  const bars = m15(10, (k) => (k * 3) % 16, (k) => (k * 5 + 2) % 16);
+  const pattern = { points: [{ i: 2, t: 2 * H4, p: 110 }, { i: 4, t: 4 * H4, p: 90 }, { i: 6, t: 6 * H4, p: 110 }], lines: [{ from: { i: 4, t: 4 * H4, p: 90 }, to: { i: 6, t: 6 * H4, p: 94 }, role: "neckline" as const }] };
+  const out = placePattern(pattern, bars, H4, M15)!;
+  assert.deepEqual(out.points.map((p) => p.t), [2 * H4 + 6 * M15, 4 * H4 + 6 * M15, 6 * H4 + 2 * M15]);
+  assert.deepEqual(out.points.map((p) => p.p), [110, 90, 110], "prices as found");
+  const l = out.lines[0], last = bars[bars.length - 1];
+  assert.equal(l.from.t, 4 * H4 + 6 * M15);   // the trough's own M15 candle (a line end that is a low follows the low)
+  assert.equal(l.end!.t, last.t);
+  // 2 per H4 candle is 2/16 per M15 candle, counted from the M15 candle of the line's second point
+  const ib = bars.findIndex((b) => b.t === l.to.t);
+  assert.ok(Math.abs(l.end!.p - (94 + (2 / 16) * (bars.length - 1 - ib))) < 1e-9);
+});
+
+test("placePattern: what lies before the first candle is left out; a line from there starts at the first candle", () => {
+  const bars = m15(10, () => 0, () => 8).slice(16 * 5);   // only the last 5 H4 candles' worth
+  const pattern = { points: [{ i: 2, t: 2 * H4, p: 110 }, { i: 6, t: 6 * H4, p: 110 }], lines: [{ from: { i: 2, t: 2 * H4, p: 110 }, to: { i: 6, t: 6 * H4, p: 106 }, role: "resistance" as const }] };
+  const out = placePattern(pattern, bars, H4, M15)!;
+  assert.deepEqual(out.points.map((p) => p.n), [1]);
+  const l = out.lines[0];
+  assert.equal(l.from.t, bars[0].t);
+  const ib = bars.findIndex((b) => b.t === l.to.t);
+  assert.ok(Math.abs(l.from.p - (106 + (1 / 16) * ib)) < 1e-9, "the line runs back on the same slope");
+});
+
+test("placePattern: never on a larger timeframe, nor without candles", () => {
+  const bars = m15(2, () => 0, () => 1);
+  assert.equal(placePattern({ points: [], lines: [] }, bars, M15, H4), null);
+  assert.equal(placePattern({ points: [{ i: 0, t: 0, p: 1 }], lines: [] }, [], H4, M15), null);
+});
+
+test("candlesToReach: enough candles to reach back, in steps of 300, from 600 to 1,500", () => {
+  assert.equal(candlesToReach(0, 100 * M15, M15), 600);
+  assert.equal(candlesToReach(0, 400 * M15, M15), 900);   // 400 * 1.6 + 60 = 700, up to 900
+  assert.equal(candlesToReach(0, 5000 * M15, M15), 1500);
+  assert.equal(candlesToReach(10, 5, M15), 600);
+});

@@ -8,7 +8,7 @@ import {
 } from "lightweight-charts";
 import type { Bar, Pattern } from "../../lib/terminal/types";
 import { atr, bollinger, closes, ema, macd, rsi } from "../../lib/terminal/indicators";
-import { barTimeOf, fmtMove, fmtPrice, focusRange, indexOfTime, positionFigures, timeOfIndex, type Unit } from "../../lib/terminal/math";
+import { barTimeOf, fmtMove, fmtPrice, focusRange, indexOfTime, placePattern, positionFigures, timeOfIndex, type Unit } from "../../lib/terminal/math";
 
 export type ChartLine = {
   id: string; price: number; tone: "entry" | "sl" | "tp" | "ghost" | "alert" | "liq";
@@ -81,6 +81,8 @@ type Props = {
   bars: Bar[]; digits: number; tick: number; lines: ChartLine[];
   onMove?: (id: string, price: number) => void;
   indicators: IndicatorKey[]; pattern?: Pattern | null;
+  /** seconds in a candle of the timeframe the pattern was found on, and of this chart (the same or smaller) */
+  patternSec?: number; tfSec?: number;
   /** shown over an empty chart */
   message?: string | null;
   /** filled in by the chart: lets a layer on top place things by time and price */
@@ -106,7 +108,7 @@ const ZONE = { tp: "rgba(47,191,113,0.26)", sl: "rgba(229,72,77,0.24)", tpRun: "
 const BOX_AHEAD = 12;
 const HS_LABEL = ["Shoulder", "", "Head", "", "Shoulder"];
 
-export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, message, view, range, focus, trades = NO_TRADES, positions = NO_POSITIONS, scale = 1, children }: Props) {
+export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, patternSec, tfSec, message, view, range, focus, trades = NO_TRADES, positions = NO_POSITIONS, scale = 1, children }: Props) {
   const wide = (n: number) => Math.max(1, Math.min(4, Math.round(n * scale))) as 1 | 2 | 3 | 4;
   const box = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
@@ -319,33 +321,27 @@ export function Chart({ bars, digits, tick, lines, onMove, indicators, pattern, 
     const c = chart.current, s = candles.current; if (!c || !s) return;
     for (const p of patternSeries.current) c.removeSeries(p);
     patternSeries.current = []; marks.current.pattern = [];
-    const at = (t: number) => barTimeOf(bars, t);
-    if (pattern && bars.length && pattern.points.every((p) => at(p.t) != null)) {
-      const lastT = bars[bars.length - 1].t;
+    const placed = pattern && bars.length ? placePattern(pattern, bars, patternSec ?? 1, tfSec ?? patternSec ?? 1) : null;
+    if (pattern && placed) {
       const add = (data: { time: UTCTimestamp; value: number }[], width: number, style: LineStyle, color: string) => {
         const ls = c.addSeries(LineSeries, { color, lineWidth: wide(width), lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null });
         ls.setData(data); patternSeries.current.push(ls);
       };
       // the outline: swing to swing, oldest first (two swings on one bar keep the later one)
       const path: { time: UTCTimestamp; value: number }[] = [];
-      for (const p of pattern.points) { const t = T(at(p.t)!), prev = path[path.length - 1]; if (prev && prev.time === t) prev.value = p.p; else if (!prev || t > prev.time) path.push({ time: t, value: p.p }); }
+      for (const p of placed.points) { const t = T(p.t), prev = path[path.length - 1]; if (prev && prev.time === t) prev.value = p.p; else if (!prev || t > prev.time) path.push({ time: t, value: p.p }); }
       if (path.length > 1) add(path, 2, LineStyle.Solid, "#f5f5f7");
-      for (const l of pattern.lines) {
-        const a = l.from, b = l.to, ta = at(a.t), tb = at(b.t); if (ta == null || tb == null || !(tb > ta)) continue;
-        const slope = (b.p - a.p) / (b.i - a.i), endIndex = bars.findIndex((x) => x.t === tb), extraBars = endIndex < 0 ? 0 : bars.length - 1 - endIndex;
-        const data = [{ time: T(ta), value: a.p }, { time: T(tb), value: b.p }];
-        if (extraBars > 0 && lastT > tb) data.push({ time: T(lastT), value: b.p + slope * extraBars });
+      for (const l of placed.lines) {
+        const data = [{ time: T(l.from.t), value: l.from.p }, { time: T(l.to.t), value: l.to.p }];
+        if (l.end) data.push({ time: T(l.end.t), value: l.end.p });
         add(data, 2, LineStyle.Dashed, "#e8c468");
       }
-      const hs = pattern.kind === "head_shoulders" || pattern.kind === "inverse_head_shoulders";
-      marks.current.pattern = pattern.points.map((p, i) => {
-        const prev = pattern.points[i - 1], next = pattern.points[i + 1], high = (prev ? p.p > prev.p : next ? p.p > next.p : true);
-        return { time: T(at(p.t)!), position: high ? "aboveBar" : "belowBar", shape: "circle", color: "#f5f5f7", size: 1, text: hs && pattern.points.length === 5 ? HS_LABEL[i] || undefined : undefined } as SeriesMarker<Time>;
-      });
+      const hs = (pattern.kind === "head_shoulders" || pattern.kind === "inverse_head_shoulders") && pattern.points.length === 5;
+      marks.current.pattern = placed.points.map((p) => ({ time: T(p.t), position: p.high ? "aboveBar" : "belowBar", shape: "circle", color: "#f5f5f7", size: 1, text: hs ? HS_LABEL[p.n] || undefined : undefined }) as SeriesMarker<Time>);
     }
     setMarks();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pattern, barsKey]);
+  }, [pattern, barsKey, patternSec, tfSec]);
 
   // trades: an arrow at the open, a square at the close, a dashed line between
   const tradesKey = trades.map((t) => `${t.id}:${t.openT}:${t.openP}:${t.closeT ?? ""}:${t.closeP ?? ""}:${t.text ?? ""}`).join("|");

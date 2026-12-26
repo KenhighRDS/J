@@ -20,16 +20,17 @@ lot figures in it (pips only), patterns on larger timeframes, more than 1,500 ca
 - **Palette**: twelve colours that pass 3:1 against the chart background, plus the browser's colour input for a custom
   one. Line and fill use the same palette; fill strengths are four buttons, not a slider, so it works by touch.
 - **Position boxes as drawing kinds** `long` and `short` with three points: entry `(t0, entry)`, target `(t1, target)`,
-  stop `(t1, stop)`. Grips: target edge, stop edge, right edge; the body moves all three. Reshaping clamps the stop and
-  target to their side of the entry (at least one tick away). Painting reuses the zone colours and `positionFigures`
+  stop `(t1, stop)`. Grips on the left edge (target, entry, stop) and the right end, clear of the figures in the middle; the body moves all three. Reshaping clamps the stop and
+  target to their side of the entry (at least 0.01% of the entry away). Painting reuses the zone colours and `positionFigures`
   of the open-trade box, so the two look alike. The pip size comes from the chart's symbol, passed to `paint`.
 - **Default size of a new box**: stop at 1.5 times the average range of the
   last 14 candles (an ATR stand-in from the candles on screen), target twice that, 20 candles wide. It reads sensibly on
   every timeframe and symbol without a setting.
 - **Pattern across timeframes**: `Terminal.tsx` passes the shown pattern with its timeframe to every chart of the symbol
   whose timeframe is the same or smaller. `Chart.tsx` maps each point: on its own timeframe, as now; smaller, to the
-  candle with the highest high (or lowest low) between the point's time and the end of its larger candle. Lines use
-  price per second instead of per bar. `Cell.tsx` asks for more candles (up to 1,500) when the pattern's first point is
+  candle with the highest high (or lowest low) between the point's time and the end of its larger candle. Lines keep
+  their slope per larger candle, counted in smaller candles (a ratio of the two timeframes), so a weekend does not bend
+  them. `Cell.tsx` asks for more candles (up to 1,500) when the pattern's first point is
   older than the first loaded candle; points still out of range are left out and a line starting before the first candle
   is drawn from where it enters.
 

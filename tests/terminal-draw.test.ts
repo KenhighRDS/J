@@ -7,12 +7,6 @@ const toXY: ToXY = (t, p) => ({ x: t, y: p });
 const white = DRAW_COLORS[0];
 const d = (k: Drawing["k"], pts: [number, number][], text?: string): Drawing => ({ id: `${k}-1`, k, c: white, pts: pts.map(([t, p]) => ({ t, p })), ...(text ? { text } : {}) });
 
-test("colours: five that read on black, the default first", () => {
-  assert.equal(DRAW_COLORS.length, 5);
-  assert.equal(DRAW_COLORS[0], "#f5f5f7");
-  for (const c of ["#e8c468", "#2fbf71", "#e5484d", "#6fa8ff"]) assert.ok(DRAW_COLORS.includes(c), c);
-});
-
 test("simplify: points on a straight run are dropped, both ends stay", () => {
   const run = Array.from({ length: 50 }, (_, i) => ({ x: i, y: 0 }));
   assert.deepEqual(simplify(run, 1), [{ x: 0, y: 0 }, { x: 49, y: 0 }]);
@@ -279,3 +273,91 @@ test("tidy: what it returns survives a second pass unchanged, and is a copy", ()
     assert.equal(calls.filter((c) => c.startsWith("arc")).length, 0);
   });
 }
+
+// ---- rectangle fill, and long and short boxes ----
+import { FILL_STEPS, fillOf, positionBox } from "../src/lib/terminal/draw.ts";
+
+test("colours: twelve that read on black, the old five first in their old order", () => {
+  assert.equal(DRAW_COLORS.length, 12);
+  assert.deepEqual(DRAW_COLORS.slice(0, 5), ["#f5f5f7", "#e8c468", "#2fbf71", "#e5484d", "#6fa8ff"]);
+  // contrast against the chart's black: at least 3:1 for each
+  const lum = (hex: string) => {
+    const v = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+  };
+  for (const c of DRAW_COLORS) assert.ok((lum(c) + 0.05) / 0.05 >= 3, c);
+  assert.equal(new Set(DRAW_COLORS).size, 12);
+});
+
+test("fill: a rectangle without its own fill keeps the old look; with one, it uses it", () => {
+  assert.deepEqual(fillOf({ c: "#e8c468" }), { color: "#e8c468", alpha: 0.08 });
+  assert.deepEqual(fillOf({ c: "#f5f5f7", f: "#6fa8ff", fo: 0.25 }), { color: "#6fa8ff", alpha: 0.25 });
+  assert.deepEqual(FILL_STEPS.map((s) => s.a), [0, 0.1, 0.25, 0.45]);
+});
+
+test("fill: a box with no fill is only outlined; one with a fill is filled once", () => {
+  const box = (extra: Partial<Drawing>): Drawing => ({ ...d("rect", [[10, 10], [60, 50]]), ...extra });
+  const none = fakeCtx(); paint(none.ctx, [box({ f: "#6fa8ff", fo: 0 })], toXY, { scale: 1, w: 300, h: 200 });
+  assert.equal(none.calls.filter((c) => c === "fill()").length, 0);
+  assert.equal(none.calls.filter((c) => c === "stroke()").length, 1);
+  const blue = fakeCtx(); paint(blue.ctx, [box({ f: "#6fa8ff", fo: 0.45 })], toXY, { scale: 1, w: 300, h: 200 });
+  assert.equal(blue.calls.filter((c) => c === "fill()").length, 1);
+});
+
+test("tidy: keeps a good fill on a rectangle, drops a bad one, and never puts a fill on other kinds", () => {
+  const out = tidy([
+    { id: "a", k: "rect", c: "#f5f5f7", pts: [{ t: 1, p: 1 }, { t: 2, p: 2 }], f: "#6fa8ff", fo: 0.25 },
+    { id: "b", k: "rect", c: "#f5f5f7", pts: [{ t: 1, p: 1 }, { t: 2, p: 2 }], f: "blue", fo: 7 },
+    { id: "c", k: "line", c: "#f5f5f7", pts: [{ t: 1, p: 1 }, { t: 2, p: 2 }], f: "#6fa8ff", fo: 0.25 },
+  ]);
+  assert.equal(out[0].f, "#6fa8ff"); assert.equal(out[0].fo, 0.25);
+  assert.equal(out[1].f, undefined); assert.equal(out[1].fo, undefined);
+  assert.equal(out[2].f, undefined);
+});
+
+// 30 candles of 60 seconds, each 2 high and low around 100
+const bars = Array.from({ length: 30 }, (_, i) => ({ t: 1000 + i * 60, o: 100, h: 101, l: 99, c: 100, v: 1 }));
+
+test("long and short: a new box is 1.5 average ranges of risk, twice that of reward, 20 candles wide", () => {
+  const long = positionBox("long", { t: 1000 + 20 * 60, p: 100 }, bars)!;
+  assert.deepEqual(long, [{ t: 2200, p: 100 }, { t: 3400, p: 106 }, { t: 3400, p: 97 }]);
+  const short = positionBox("short", { t: 2200, p: 100 }, bars)!;
+  assert.deepEqual(short.map((p) => p.p), [100, 94, 103]);
+  assert.equal(positionBox("long", { t: 2200, p: 100 }, []), null);
+});
+
+test("long and short: grips on the target, the stop, the right end and the entry; each side stays on its side", () => {
+  const box: Drawing = { id: "x", k: "long", c: white, pts: [{ t: 100, p: 100 }, { t: 200, p: 80 }, { t: 200, p: 110 }] };
+  // y grows down on this pretend chart: the target (80) is drawn above the entry (100)
+  assert.deepEqual(grips(box, toXY, 300), [{ x: 100, y: 80 }, { x: 100, y: 110 }, { x: 200, y: 100 }, { x: 100, y: 100 }]);
+  const wrongLong: Drawing = { ...box, pts: [{ t: 100, p: 100 }, { t: 200, p: 120 }, { t: 200, p: 90 }] };
+  const up = reshape(wrongLong, 0, { t: 0, p: 130 });
+  assert.equal(up.pts[1].p, 130, "a long's target moves up freely");
+  const tooLow = reshape(wrongLong, 0, { t: 0, p: 95 });
+  assert.ok(tooLow.pts[1].p > 100, "a long's target cannot go below the entry");
+  const stop = reshape(wrongLong, 1, { t: 0, p: 104 });
+  assert.ok(stop.pts[2].p < 100, "a long's stop cannot go above the entry");
+  const right = reshape(wrongLong, 2, { t: 300, p: 0 });
+  assert.deepEqual([right.pts[1].t, right.pts[2].t], [300, 300]);
+  const left = reshape(wrongLong, 2, { t: 50, p: 0 });
+  assert.deepEqual([left.pts[1].t, left.pts[2].t], [200, 200], "the right end stays right of the entry");
+  const entry = reshape(wrongLong, 3, { t: 120, p: 105 });
+  assert.deepEqual(entry.pts[0], { t: 120, p: 105 });
+});
+
+test("long and short: found anywhere inside; painted with both zones and figures; kept by tidy only when sound", () => {
+  const box: Drawing = { id: "x", k: "long", c: white, pts: [{ t: 100, p: 100 }, { t: 200, p: 120 }, { t: 200, p: 90 }] };
+  assert.ok(hit(box, toXY, 150, 95, 4, 300));
+  assert.ok(!hit(box, toXY, 250, 95, 4, 300));
+  const { ctx, calls, depth } = fakeCtx();
+  paint(ctx, [box], toXY, { scale: 1, w: 300, h: 200, pip: 1 });
+  assert.equal(depth(), 0);
+  assert.ok(calls.some((c) => c.startsWith("fillText(Target +20.0 pips")), calls.filter((c) => c.startsWith("fillText")).join(" | "));
+  assert.ok(calls.some((c) => c.startsWith("fillText(Stop -10.0 pips")));
+  assert.ok(calls.some((c) => c.startsWith("fillText(Long   R:R 2.00")));
+  const pct = fakeCtx(); paint(pct.ctx, [box], toXY, { scale: 1, w: 300, h: 200, pip: 1, unit: "pct" });
+  assert.ok(pct.calls.some((c) => c.startsWith("fillText(Target +20.00%")));
+  assert.equal(tidy([box]).length, 1);
+  assert.equal(tidy([{ ...box, k: "short" }]).length, 0, "a short with its target above the entry is not sound");
+  assert.equal(tidy([{ ...box, pts: box.pts.slice(0, 2) }]).length, 0);
+});

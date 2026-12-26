@@ -132,17 +132,22 @@ export function useTerminalState(symbol: string | null, tf: Tf | null, source: P
 }
 
 /** Candles for one chart. Shows what J already has at once, then asks again until MT5 has sent a fresh set. */
-export function useCandles(symbol: string | null, tf: Tf, source: Pick<TerminalApi, "candles"> = api) {
+export function useCandles(symbol: string | null, tf: Tf, source: Pick<TerminalApi, "candles"> = api, count = 600) {
   const [bars, setBars] = useState<Bar[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const shownFor = useRef("");
   useEffect(() => {
-    if (!symbol) { setBars([]); return; }
+    if (!symbol) { setBars([]); shownFor.current = ""; return; }
     let alive = true, timer: ReturnType<typeof setTimeout> | undefined, tries = 0;
-    setBars([]); setLoading(true); setError(null);
+    // more candles of the same chart: the ones on screen stay while the rest come
+    const key = `${symbol}|${tf}`, more = shownFor.current === key;
+    shownFor.current = key;
+    if (!more) setBars([]);
+    setLoading(true); setError(null);
     const load = async () => {
       try {
-        const r = await source.candles(symbol, tf, 600);
+        const r = await source.candles(symbol, tf, count);
         if (!alive) return;
         if (r.bars.length) setBars(r.bars);
         if (r.pending && ++tries < 25) timer = setTimeout(load, 1000);
@@ -153,7 +158,7 @@ export function useCandles(symbol: string | null, tf: Tf, source: Pick<TerminalA
     };
     void load();
     return () => { alive = false; clearTimeout(timer); };
-  }, [symbol, tf, source]);
+  }, [symbol, tf, source, count]);
   return { bars, loading, error };
 }
 

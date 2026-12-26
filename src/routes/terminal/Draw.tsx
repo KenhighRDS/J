@@ -3,7 +3,8 @@
 // it, Delete to remove it, click a text twice to change its words.
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import type { ChartView } from "./Chart";
-import { DRAW_COLORS, gripAt, hit, paint, reshape, shift, simplify, type DrawKind, type Drawing, type Pt, type Tool } from "../../lib/terminal/draw";
+import { COLOR_NAMES, DRAW_COLORS, FILL_STEPS, fillOf, gripAt, hit, paint, positionBox, reshape, shift, simplify, type DrawKind, type Drawing, type Pt, type Tool } from "../../lib/terminal/draw";
+import type { Bar } from "../../lib/terminal/types";
 
 const MAX_ITEMS = 400, MAX_PEN = 2000, MAX_TEXT = 120;
 /** the text box: its border and padding put the first letter this far in, and its middle this far down */
@@ -13,14 +14,16 @@ type Press = { id: number; x: number; y: number; lx: number; ly: number; hot: st
 /** a selected drawing held by the pointer: `grip` is the grip taken (-1: the whole drawing) */
 type Grab = { id: number; x: number; y: number; item: Drawing; grip: number; moved: boolean; touch: boolean };
 type Typing = { left: number; top: number; color: string; edit?: string; text?: string };
-const COLOR_NAME: Record<string, string> = { "#f5f5f7": "White", "#e8c468": "Amber", "#2fbf71": "Green", "#e5484d": "Red", "#6fa8ff": "Blue" };
+const colorName = (c: string) => COLOR_NAMES[c.toLowerCase()] ?? c;
 
 /** The drawings of one chart. Sits inside <Chart view={ref}>, above the candles and under the price handles. */
-export function DrawLayer({ view, items, onChange, tool, color, onToolDone }: {
+export function DrawLayer({ view, items, onChange, tool, color, onToolDone, bars = [], pip = 0, unit = "pips" }: {
   view: RefObject<ChartView | null>; items: Drawing[]; onChange: (items: Drawing[]) => void; tool: Tool; color: string; onToolDone: () => void;
+  /** the chart's candles (they size a new long or short box), and how its figures are told: in pips of `pip`, or in % */
+  bars?: readonly Bar[]; pip?: number; unit?: "pips" | "pct";
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const now = useRef({ items, onChange, tool, color, onToolDone }); now.current = { items, onChange, tool, color, onToolDone };
+  const now = useRef({ items, onChange, tool, color, onToolDone, bars, pip, unit }); now.current = { items, onChange, tool, color, onToolDone, bars, pip, unit };
   const draft = useRef<Drawing | null>(null);          // the shape being drawn, already in time and price
   const press = useRef<Press | null>(null);
   const hot = useRef<string | null>(null);             // what the eraser is over
@@ -53,7 +56,7 @@ export function DrawLayer({ view, items, onChange, tool, color, onToolDone }: {
         return;
       }
       const v = view.current, stamp = v ? v.stamp() : "", dpr = window.devicePixelRatio || 1;
-      const key = `${stamp}|${size.w}x${size.h}@${dpr}|${rev.current}|${selRef.current}|${hidden.current}`;
+      const key = `${stamp}|${size.w}x${size.h}@${dpr}|${rev.current}|${selRef.current}|${hidden.current}|${now.current.pip}|${now.current.unit}`;
       if (key === last && lastItems === list) return;
       last = key; lastItems = list;
       const W = Math.max(1, Math.round(size.w * dpr)), H = Math.max(1, Math.round(size.h * dpr));
@@ -65,7 +68,7 @@ export function DrawLayer({ view, items, onChange, tool, color, onToolDone }: {
       const plot = v.plot();
       const held = edit.current, gone = hidden.current;
       const all = held || gone ? list.flatMap((i) => (i.id === gone ? [] : [held && held.id === i.id ? held : i])) : list;
-      paint(ctx, d ? [...all, d] : all, v.toXY, { scale: 1, w: plot.w, h: plot.h, hot: hot.current, over: over.current, sel: selRef.current });
+      paint(ctx, d ? [...all, d] : all, v.toXY, { scale: 1, w: plot.w, h: plot.h, hot: hot.current, over: over.current, sel: selRef.current, pip: now.current.pip, unit: now.current.unit });
       blank = false;
     };
     raf = requestAnimationFrame(frame);
@@ -138,7 +141,8 @@ export function DrawLayer({ view, items, onChange, tool, color, onToolDone }: {
         if (e.pointerType !== "mouse") return;
         const q = at(e), f = v && v.stamp() && !blocked(e) ? find(q.x, q.y, v, 7) : null;
         hover(f && f.item.id !== selRef.current ? f.item.id : null);
-        cursor(!f ? null : f.item.k === "hline" ? "ns" : f.item.id === selRef.current && f.grip < 0 ? "move" : "pointer");
+        const box = f && (f.item.k === "long" || f.item.k === "short");
+        cursor(!f ? null : f.item.k === "hline" || (box && f.grip >= 0 && f.grip < 2) ? "ns" : box && f.grip === 2 ? "ew" : f.item.id === selRef.current && f.grip < 0 ? "move" : "pointer");
         return;
       }
       if (e.pointerId !== g.id || !v) return;
@@ -221,6 +225,7 @@ export function DrawLayer({ view, items, onChange, tool, color, onToolDone }: {
     else if (t === "line" || t === "rect") draft.current = { id: "draft", k: t, c, pts: [pt, pt] };
     else if (t === "hline") draft.current = { id: "draft", k: "hline", c, pts: [pt] };
     else if (t === "erase") { const id = under(x, y, v, reach(e)); press.current.hot = id; mark(id); }
+    else if (t === "long" || t === "short") { const pts = positionBox(t, pt, now.current.bars); if (pts) draft.current = { id: "draft", k: t, c, pts }; }
     rev.current++;
   };
 
@@ -247,6 +252,7 @@ export function DrawLayer({ view, items, onChange, tool, color, onToolDone }: {
     }
     const q = at(e), c = clamp(q.x, q.y, v), pt = v.fromXY(c.x, c.y);
     if (t === "erase") mark(under(q.x, q.y, v, reach(e)));
+    else if (d && pt && (d.k === "long" || d.k === "short")) { const pts = positionBox(d.k, pt, now.current.bars); if (pts) { d.pts = pts; rev.current++; } }
     else if (d && pt) { d.pts = d.k === "hline" ? [pt] : [d.pts[0], pt]; rev.current++; }
   };
 
@@ -266,6 +272,8 @@ export function DrawLayer({ view, items, onChange, tool, color, onToolDone }: {
       if (pts.length) save({ id: crypto.randomUUID(), k: "pen", c: d.c, pts });
     } else if ((t === "line" || t === "rect") && d) {
       if (far >= 4) { save({ id: crypto.randomUUID(), k: t, c: d.c, pts: d.pts }); now.current.onToolDone(); }
+    } else if ((t === "long" || t === "short") && d) {
+      save({ id: crypto.randomUUID(), k: t, c: d.c, pts: d.pts }); now.current.onToolDone(); setSel(null);
     } else if (t === "hline" && d) {
       save({ id: crypto.randomUUID(), k: "hline", c: d.c, pts: d.pts }); now.current.onToolDone();
     } else if (t === "text") {
@@ -318,22 +326,78 @@ export function DrawLayer({ view, items, onChange, tool, color, onToolDone }: {
       ) : null}
       {picked && !box ? (
         <div data-draw-bar role="toolbar" aria-label="Selected drawing"
-          className="absolute bottom-10 left-1/2 z-[5] flex -translate-x-1/2 items-center gap-0.5 rounded-[11px] border border-border bg-surface p-0.5 shadow-[0_10px_30px_rgba(0,0,0,0.7)]">
-          {DRAW_COLORS.map((c) => (
-            <button key={c} type="button" aria-label={COLOR_NAME[c] ?? c} aria-pressed={picked.c === c} title={COLOR_NAME[c] ?? c} onClick={() => change({ ...picked, c })}
-              className="focus-ring grid h-7 w-6 shrink-0 place-items-center rounded-[8px] pointer-coarse:h-9 pointer-coarse:w-8">
-              <span className="block h-3 w-3 rounded-full" style={{ background: c, boxShadow: picked.c === c ? `0 0 0 2px #0b0b0c, 0 0 0 3.5px ${c}` : undefined }} />
-            </button>
-          ))}
-          <span aria-hidden className="mx-0.5 h-4 w-px bg-border" />
-          {picked.k === "text" ? (
-            <button type="button" onClick={() => openText(picked)} className="focus-ring h-7 shrink-0 rounded-[8px] px-2 text-[12px] text-muted hover:bg-surface-2 hover:text-text pointer-coarse:h-9">Edit</button>
-          ) : null}
-          <button type="button" aria-label="Delete this drawing" title="Delete (Del)" onClick={() => { onChange(items.filter((i) => i.id !== picked.id)); setSel(null); }}
-            className="focus-ring grid h-7 w-7 shrink-0 place-items-center rounded-[8px] text-muted hover:bg-surface-2 hover:text-sell pointer-coarse:h-9 pointer-coarse:w-9">{ICON.bin}</button>
+          className="absolute bottom-10 left-1/2 z-[5] flex max-w-[calc(100%-16px)] -translate-x-1/2 flex-col gap-0.5 rounded-[11px] border border-border bg-surface p-0.5 shadow-[0_10px_30px_rgba(0,0,0,0.7)]">
+          <div className="flex min-w-0 items-center gap-0.5">
+            {picked.k === "long" || picked.k === "short" ? (
+              <span className="px-2 text-[12px] text-muted">{picked.k === "long" ? "Long position" : "Short position"}</span>
+            ) : (
+              <Swatches label={picked.k === "rect" ? "Line" : "Colour"} value={picked.c} onPick={(c) => change({ ...picked, c })} />
+            )}
+            <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-border" />
+            {picked.k === "text" ? (
+              <button type="button" onClick={() => openText(picked)} className="focus-ring h-7 shrink-0 rounded-[8px] px-2 text-[12px] text-muted hover:bg-surface-2 hover:text-text pointer-coarse:h-9">Edit</button>
+            ) : null}
+            <button type="button" aria-label="Delete this drawing" title="Delete (Del)" onClick={() => { onChange(items.filter((i) => i.id !== picked.id)); setSel(null); }}
+              className="focus-ring grid h-7 w-7 shrink-0 place-items-center rounded-[8px] text-muted hover:bg-surface-2 hover:text-sell pointer-coarse:h-9 pointer-coarse:w-9">{ICON.bin}</button>
+          </div>
+          {picked.k === "rect" ? <FillPicker d={picked} onChange={change} /> : null}
         </div>
       ) : null}
     </>
+  );
+}
+
+/** A row of colours, the custom one first (on a phone the row scrolls, and fades where it goes on). The custom colour is saved when the picker closes, not on every step
+ *  of the drag, so one choice is one change (and one undo). */
+function Swatches({ label, value, onPick }: { label: string; value: string; onPick: (c: string) => void }) {
+  const own = !DRAW_COLORS.includes(value.toLowerCase());
+  return (
+    <div role="group" aria-label={label} className="flex min-w-0 items-center overflow-x-auto [scrollbar-width:none] max-sm:[mask-image:linear-gradient(to_right,#000_82%,transparent)]">
+      <span className="shrink-0 pl-1.5 pr-1 text-[11px] text-muted">{label}</span>
+      <label title="Custom colour" className="relative grid h-7 w-6 shrink-0 cursor-pointer place-items-center rounded-[8px] focus-within:outline focus-within:outline-2 focus-within:outline-chrome-2 pointer-coarse:h-9 pointer-coarse:w-8">
+        <span aria-hidden className="block h-3 w-3 rounded-full" style={{ background: own ? value : "conic-gradient(#e5484d,#e8c468,#2fbf71,#5ad1ff,#b48cff,#e5484d)", boxShadow: own ? `0 0 0 2px #0b0b0c, 0 0 0 3.5px ${value}` : undefined }} />
+        <CustomColor label={`${label}: custom colour`} value={value} onPick={onPick} />
+      </label>
+      {DRAW_COLORS.map((c) => (
+        <button key={c} type="button" aria-label={colorName(c)} aria-pressed={value.toLowerCase() === c} title={colorName(c)} onClick={() => onPick(c)}
+          className="focus-ring grid h-7 w-6 shrink-0 place-items-center rounded-[8px] pointer-coarse:h-9 pointer-coarse:w-8">
+          <span className="block h-3 w-3 rounded-full" style={{ background: c, boxShadow: value.toLowerCase() === c ? `0 0 0 2px #0b0b0c, 0 0 0 3.5px ${c}` : undefined }} />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The browser's colour picker, invisible over the custom swatch. It reports once, when the picker closes. */
+function CustomColor({ label, value, onPick }: { label: string; value: string; onPick: (c: string) => void }) {
+  const el = useRef<HTMLInputElement>(null), cb = useRef(onPick); cb.current = onPick;
+  useEffect(() => {
+    const i = el.current; if (!i) return;
+    const on = () => cb.current(i.value.toLowerCase());
+    i.addEventListener("change", on);
+    return () => i.removeEventListener("change", on);
+  }, []);
+  return <input ref={el} type="color" aria-label={label} defaultValue={/^#[0-9a-f]{6}$/i.test(value) ? value : "#ffffff"} key={value} className="absolute inset-0 h-full w-full cursor-pointer opacity-0" />;
+}
+
+/** A rectangle's inside: its colour and how strongly it is filled. */
+function FillPicker({ d, onChange }: { d: Drawing; onChange: (d: Drawing) => void }) {
+  const f = fillOf(d), step = FILL_STEPS.reduce((a, b) => (Math.abs(b.a - f.alpha) < Math.abs(a.a - f.alpha) ? b : a));
+  return (
+    <div className="flex min-w-0 items-center gap-0.5 border-t border-border pt-0.5">
+      <Swatches label="Fill" value={f.color} onPick={(c) => onChange({ ...d, f: c, fo: d.fo != null && d.fo > 0 ? d.fo : 0.25 })} />
+      <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-border" />
+      <div role="radiogroup" aria-label="Fill strength" className="flex shrink-0 items-center">
+        {FILL_STEPS.map((o) => (
+          <button key={o.a} type="button" role="radio" aria-checked={step === o} aria-label={o.label} title={o.label} onClick={() => onChange({ ...d, f: f.color, fo: o.a })}
+            className={`focus-ring grid h-7 w-7 shrink-0 place-items-center rounded-[8px] pointer-coarse:h-9 pointer-coarse:w-9 ${step === o ? "bg-surface-2" : "hover:bg-surface-2"}`}>
+            <span aria-hidden className="block h-3.5 w-3.5 rounded-[3px] border" style={{ borderColor: d.c, background: o.a ? `color-mix(in srgb, ${f.color} ${Math.round(o.a * 100)}%, transparent)` : "transparent" }}>
+              {o.a ? null : <svg viewBox="0 0 14 14" className="h-full w-full" aria-hidden><path d="M1 13L13 1" stroke="#e5484d" strokeWidth="1.5" /></svg>}
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -346,6 +410,8 @@ const ICON: Record<DrawKind | "erase" | "undo" | "bin", ReactNode> = {
   line: <Svg><path d="M4.1 11.9l7.8-7.8" /><circle cx="3" cy="13" r="1.5" /><circle cx="13" cy="3" r="1.5" /></Svg>,
   hline: <Svg><path d="M1.5 8h4.7M9.8 8h4.7" /><circle cx="8" cy="8" r="1.8" /></Svg>,
   rect: <Svg><rect x="2.2" y="3.7" width="11.6" height="8.6" rx="1.2" /></Svg>,
+  long: <Svg><path d="M2.5 8h11" /><path d="M2.5 2.5h11v5.5h-11z" fill="currentColor" fillOpacity="0.25" stroke="none" /><path d="M2.5 2.5h11M2.5 13.5h11" /><path d="M8 11V4.6M5.8 6.8L8 4.6l2.2 2.2" /></Svg>,
+  short: <Svg><path d="M2.5 8h11" /><path d="M2.5 8h11v5.5h-11z" fill="currentColor" fillOpacity="0.25" stroke="none" /><path d="M2.5 2.5h11M2.5 13.5h11" /><path d="M8 5v6.4M5.8 9.2L8 11.4l2.2-2.2" /></Svg>,
   text: <Svg><path d="M3.5 4.6V3.2h9v1.4M8 3.2v9.6M6.3 12.8h3.4" /></Svg>,
   erase: <Svg><path d="M6.9 13.2L2.7 9a1.1 1.1 0 010-1.6l4.9-4.9a1.1 1.1 0 011.6 0l4.1 4.1a1.1 1.1 0 010 1.6l-5 5H6.9z" /><path d="M5.2 5l5.8 5.8M8.3 13.2h5.4" /></Svg>,
   undo: <Svg><path d="M5.6 3.4L2.8 6.2 5.6 9" /><path d="M3 6.2h6.4a3.3 3.3 0 010 6.6H6.4" /></Svg>,
@@ -356,6 +422,8 @@ const TOOLS: { k: DrawKind | "erase"; label: string; hint: string }[] = [
   { k: "hline", label: "Level", hint: "Click to put a level across the chart" },
   { k: "rect", label: "Box", hint: "Drag a box" },
   { k: "text", label: "Text", hint: "Click where the words go" },
+  { k: "long", label: "Long position", hint: "Click the entry price: plan a buy with its stop and target" },
+  { k: "short", label: "Short position", hint: "Click the entry price: plan a sell with its stop and target" },
   { k: "erase", label: "Eraser", hint: "Click a drawing to remove it" },
 ];
 /** The drawing tools. One "Draw" button in the chart header opens a strip under it that stays open while you draw:
@@ -420,7 +488,7 @@ export function DrawTools({ tool, onTool, color, onColor, count, canUndo, onUndo
           </div>
           <div className="flex" role="group" aria-label="Colour">
             {DRAW_COLORS.map((c) => (
-              <button key={c} type="button" aria-label={COLOR_NAME[c] ?? c} aria-pressed={color === c} title={COLOR_NAME[c] ?? c} onClick={() => onColor(c)}
+              <button key={c} type="button" aria-label={colorName(c)} aria-pressed={color === c} title={colorName(c)} onClick={() => onColor(c)}
                 className="focus-ring grid h-8 w-7 shrink-0 place-items-center rounded-[9px] pointer-coarse:h-10 pointer-coarse:w-9">
                 <span className="block h-3.5 w-3.5 rounded-full" style={{ background: c, boxShadow: color === c ? `0 0 0 2px #0b0b0c, 0 0 0 3.5px ${c}` : undefined }} />
               </button>

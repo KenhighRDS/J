@@ -7,7 +7,7 @@ import { api as liveApi, HISTORY_EA, TIMEFRAMES, usePolled, useTerminalState, ty
 import { UnitContext, useUnit } from "./unit";
 import { DRAW_COLORS, type Drawing, type Tool } from "../../lib/terminal/draw";
 import { startLines } from "../../lib/terminal/indicators";
-import { closedMove, findSymbols, focusSymbols, fmtMove, fmtPrice, isBusy, levelProblem, moveFor, pipSizeOf, presetSymbols, snapPrice, symbolGroups, versionAtLeast, type ClosedTrade, type MarketList, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
+import { closedMove, findSymbols, focusSymbols, fmtMove, fmtPrice, isBusy, levelProblem, moveFor, pipSizeOf, presetSymbols, snapPrice, symbolGroups, TF_SECONDS, versionAtLeast, type ClosedTrade, type MarketList, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
 import { PANELS_CHANNEL, readHit, readPanelMsg, type PanelMsg } from "../../lib/terminal/panels";
 import { scanPatterns } from "../../lib/terminal/patterns";
 import { AlertsPanel } from "./Alerts";
@@ -198,6 +198,9 @@ function VenueSwitch({ venues, onPick, busy }: { venues: Venues; onPick: (v: Ven
   };
   return <div className="inline-flex shrink-0 gap-0.5 rounded-[10px] border border-border p-0.5" role="group" aria-label="Account">{opt("mt5", "MT5")}{opt("bybit", "Bybit")}</div>;
 }
+
+/** A pattern found on `found` shows on charts of that timeframe or a smaller one. */
+const fitsTf = (found: string, chart: string) => (TF_SECONDS[chart] ?? Infinity) <= (TF_SECONDS[found] ?? 0);
 
 export function Terminal({ api = liveApi, previewCode }: { api?: TerminalApi; previewCode?: string }) {
   const [venues, setVenues] = useState<Venues | null>(null);
@@ -624,7 +627,7 @@ function Desk({ api, previewCode, venue, switcher }: { api: TerminalApi; preview
   const sidesOn = chartsOn && !full, sideCls = pop ? "hidden sm:block" : "hidden lg:block";
   const ticketSeen = own && sidesOn && side.ticket && sideFits;
   const flashToast = !!flash && !ticketSeen && (chartsOnly || dockShut);   // the ticket shows it when it is on screen, the panels when they are
-  const hitHere = shown && shown.symbol === symbol && shown.tf === tf ? shown : null;
+  const hitHere = shown && shown.symbol === symbol && fitsTf(shown.tf, tf) ? shown : null;
   const closeShape = () => {
     setShown(null);
     if (pop?.kind !== "chart") return;
@@ -720,10 +723,10 @@ function Desk({ api, previewCode, venue, switcher }: { api: TerminalApi; preview
                   const q = symbols.find((x) => x.s === cell.symbol);
                   return (
                     <ChartCell key={i} api={api} cell={cell} linked={linked} sym={q} tail={tailFor(cell, i)} indicators={indicators} lines={cellLines[i] ?? []} onMove={onMove(cell.symbol)}
-                      pattern={shown && shown.symbol === cell.symbol && shown.tf === cell.tf ? shown.pattern : null} onPatternClose={closeShape}
+                      pattern={shown && shown.symbol === cell.symbol && fitsTf(shown.tf, cell.tf) ? shown.pattern : null} patternTf={shown?.tf} onPatternClose={closeShape}
                       focus={focus && focus.symbol === cell.symbol && (focus.tf == null || focus.tf === cell.tf) ? focus : null} trades={cellTrades[i] ?? []} positions={cellPositions[i] ?? []}
                       drawings={cell.symbol ? drawn[cell.symbol] ?? [] : []} onDraw={(next) => onDraw(cell.symbol, next)} tool={tool} color={color} onToolDone={() => setTool("none")}
-                      active={i === active} multi={count > 1} onActivate={() => activate(i)} emptyText={emptyText} sharing={shareIdx === i} onShareClose={() => setShareIdx(null)} />
+                      active={i === active} multi={count > 1} onActivate={() => activate(i)} emptyText={emptyText} sharing={shareIdx === i} onShareClose={() => setShareIdx(null)} unit={unit} />
                   );
                 })}
               </div>
