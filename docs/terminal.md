@@ -122,7 +122,9 @@ or later for auto trading. Nothing was sent to the broker."), and Settings asks 
 
 Pick one timeframe, press Scan. J reads the closed candles of every symbol in your watchlist on that timeframe and lists
 head and shoulders (and inverse), double tops and bottoms, ascending and descending triangles, rectangles, and bull and
-bear flags. Click a row and the chart takes
+bear flags, grouped by symbol (the market with the most recent breakout or new shape first). Shapes of one symbol
+that broke out on the same candle the same way share a row, each name opening its own shape; All, Forming and Broke
+out above the list show one state at a time. Click a row and the chart takes
 that symbol and timeframe, moves to the candles of the shape, and comes into view if the page had scrolled away from it.
 The shape is drawn as a white outline with a dot on each swing point, with its neckline or sides as dashed amber lines;
 a head and shoulders has its shoulders and head named, a double top its two tops ("Top", or "Bottom" for a double
