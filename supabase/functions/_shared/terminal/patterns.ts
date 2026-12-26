@@ -651,8 +651,8 @@ function advance(live: Live, j: number, maxAgeBars: number, keepConfirmedBars: n
 const KIND_ORDER: PatternKind[] = ["head_shoulders", "inverse_head_shoulders", "double_top", "double_bottom", "ascending_triangle", "descending_triangle", "rectangle", "bull_flag", "bear_flag"];
 
 /**
- * Scan closed bars for head and shoulders, inverse head and shoulders, rectangles and ascending /
- * descending triangles. See PATTERN_RULES for every threshold.
+ * Scan closed bars for head and shoulders (and inverse), double tops and bottoms, rectangles, ascending /
+ * descending triangles and bull / bear flags. See PATTERN_RULES for every threshold.
  *
  * Life of a shape:
  *   - it appears at `knownAt` = the bar where its last swing is known (last swing + pivotSpan);
@@ -662,8 +662,9 @@ const KIND_ORDER: PatternKind[] = ["head_shoulders", "inverse_head_shoulders", "
  *     the break came within pivotSpan bars of the last swing: the shape and its breakout were then
  *     both first visible at `knownAt`. The earliest bar anyone could have acted is
  *     max(knownAt, confirmedAt);
- *   - gone: head and shoulders - a close beyond the head before confirmation; triangle - still
- *     forming when the two sides meet; any forming shape whose last swing is more than `maxAgeBars`
+ *   - gone: head and shoulders - a close beyond the head before confirmation; double top - a close
+ *     beyond the higher top; flag - a close out the other side, or a pause longer than flagMaxSpans;
+ *     triangle - still forming when the two sides meet; any forming shape whose last swing is more than `maxAgeBars`
  *     bars old (a break after that does not bring it back); any confirmed shape more than
  *     `keepConfirmedBars` bars after its breakout.
  *
