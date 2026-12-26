@@ -27,7 +27,7 @@
 
 ## 3. Gold Breakout EA
 
-- [ ] 3.1 Write `ea/source/J_GoldBreakout.mq5`:
+- [x] 3.1 Write `ea/source/J_GoldBreakout.mq5`:
   - the channel of 175 closed H1 bars;
   - buy and sell stops refreshed each H1 bar, removed before breaks and replaced only inside the channel;
   - opposite order removed on fill, one trade at a time;
@@ -37,9 +37,9 @@
   - J bridge embedded via `ea/embed_bridge.py` with `J_SetUpdatePolicy(60)` and pending-as-market.
   
   Verify: `python3 ea/embed_bridge.py` leaves the bridge block identical to `J_Signal.mqh`, and an owner compile is listed in 6.1.
-- [ ] 3.2 Tester-mode CSV of closed trades, plus `tjr/jstack/parity.py` comparing it with the jstack `donchian` run on the same months (count, entry match by hour and side, profit factor). Verify: pytest for parity.py on a hand-made CSV with a known result.
+- [x] 3.2 Tester-mode CSV of closed trades, plus `tjr/jstack/parity.py` comparing it with the jstack `donchian` run on the same months (count, entry match by hour and side, profit factor). Verify: pytest for parity.py on a hand-made CSV with a known result.
 - [x] 3.3 Card trailing note in pips (start and distance from the entry and pip size) for Gold Breakout signals. Verify: unit test (3600.00, pip 0.1 → +180 / 36 pips), plus a preview screenshot.
-- [ ] 3.4 Write `docs/gold-breakout.md` (rules, backtest summary labelled backtest, flat 2019–2024, minimum account for each risk %, parity result placeholder) and update the `ea/README.md` entry. Verify: the docs list every input and its default as in the EA.
+- [x] 3.4 Write `docs/gold-breakout.md` (rules, backtest summary labelled backtest, flat 2019–2024, minimum account for each risk %, parity result placeholder) and update the `ea/README.md` entry. Verify: the docs list every input and its default as in the EA.
 
 ## 4. Auto trading in the database
 
