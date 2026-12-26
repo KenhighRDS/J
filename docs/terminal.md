@@ -148,6 +148,24 @@ too. J has no measured hit rate for them yet.
 
 The symbol list is everything the broker offers, not only what MT5's Market Watch shows: forex, metals, indices, stocks, and crypto (spot or futures) if the broker has them, under the broker's own names. Adding a symbol to the watchlist switches it on in MT5. With EA 1.13 or newer the list has no limit (it stopped at 2000 before, which cut off crypto on brokers that list thousands of stocks) and is sorted into MT5's own folders: Forex, Crypto, Indices and so on, as chips above the list. Searching for a folder name ("crypto") finds its symbols too. J can only show what the MT5 it is linked to offers: to trade Bybit's crypto, link the MT5 of a Bybit account. "Add all FX pairs, gold and oil" adds the 28 pairs of the eight major currencies, gold, silver and both oils in one go, under the names this broker uses (suffixes such as `.s` or `m` are recognised; what the broker does not have is skipped). The watchlist holds up to 80 symbols.
 
+"Use the focus list" replaces the watchlist with six markets: gold, EURUSD, USDJPY, Nasdaq 100, Dow 30 and DAX 40, under
+the broker's own names (GOLD, XAUUSDm, USTEC, US100.cash, DE40 and so on). They were picked on Dukascopy minute data,
+December 2025 to November 2026 (`tjr/jstack/watch_rank.py`, `watch_corr.py`):
+
+| Market | Normal day's range | Spreads it moves | Biggest 1-minute bar, share of the day |
+|---|---|---|---|
+| Nasdaq 100 | 1.68% | 380 | 16% |
+| Dow 30 | 1.14% | 286 | 19% |
+| DAX 40 | 1.30% | 222 | 18% |
+| USDJPY | 0.52% | 205 | 24% |
+| EURUSD | 0.48% | 188 | 17% |
+| Gold | 2.12% | 156 | 16% |
+
+Left out: US500 (moves with Nasdaq 100 at 0.93 hourly correlation, 154 spreads), GBPUSD (with EURUSD at 0.84, 117
+spreads), and silver, oil, GBPJPY, AUDUSD, USDCAD, BTC and ETH (20 to 80 spreads a day: the spread takes a larger bite
+of each move). USDJPY has the sharpest one-minute bars of the six, from Japan's interventions; it stays for its depth.
+Spreads are Dukascopy's; a broker's differ, the ranking mostly holds.
+
 ## Drawing on the chart
 
 "Draw" opens the tools: pen, straight line, level, box, text and an eraser, in five colours, with undo and clear. Drawings are tied to time and price, so they stay on their candles when the chart moves or the timeframe changes. They are saved per symbol for your account and show in every window and layout of that symbol. Up to 400 per symbol.

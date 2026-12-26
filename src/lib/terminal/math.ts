@@ -158,6 +158,30 @@ const OILS = [["XTIUSD", "USOIL", "WTI", "USOUSD", "CRUDEOIL", "SPOTCRUDE", "USC
  * account's, so the list does not fill up with twins.
  */
 export function presetSymbols(all: readonly string[]): string[] {
+  return pickSymbols(all, [...FX_PAIRS.map((p) => [p]), ...METALS, ...OILS]);
+}
+
+/**
+ * The focus list: the few markets worth watching every day. Measured on Dukascopy minute data, Dec 2025 to Nov 2026
+ * (`tjr/jstack/watch_rank.py`, `watch_corr.py`): each moves well over 100 spreads on a normal day, its spread rarely blows out in the London and
+ * New York hours, and it trades in deep, central markets. Near-copies were dropped (US500 moves with NAS100 at 0.93
+ * and gives less move per spread; GBPUSD with EURUSD at 0.84). Silver, oil, AUD, CAD and crypto pay 20 to 80 spreads
+ * a day and are left out. Each entry lists the names brokers use for it.
+ */
+export const FOCUS: { name: string; names: string[] }[] = [
+  { name: "Gold", names: ["XAUUSD", "GOLD"] },
+  { name: "EURUSD", names: ["EURUSD"] },
+  { name: "USDJPY", names: ["USDJPY"] },
+  { name: "Nasdaq 100", names: ["NAS100", "USTEC", "US100", "NDX100", "USTECH", "NAS100USD", "NASDAQ100", "NQ100"] },
+  { name: "Dow 30", names: ["US30", "DJ30", "WS30", "USA30", "DOW30", "US30USD", "DJI30"] },
+  { name: "DAX 40", names: ["GER40", "DE40", "DAX40", "GER30", "DE30", "GERMANY40", "GER40EUR", "DAX"] },
+];
+
+/** The focus list under this broker's names; what the broker does not have is left out. */
+export const focusSymbols = (all: readonly string[]): string[] => pickSymbols(all, FOCUS.map((f) => f.names));
+
+/** One symbol per group of names, in the group's order, with the ending most of this broker's FX pairs share. */
+function pickSymbols(all: readonly string[], groups: string[][]): string[] {
   const upper = all.map((s) => ({ s, u: s.toUpperCase() }));
   const variants = (base: string) => upper.filter((x) => x.u.startsWith(base) && x.u.length - base.length <= 6 && !/^[A-Z]{3}$/.test(x.u.slice(base.length)) ).map((x) => ({ s: x.s, tail: x.s.slice(base.length) }));
   const votes = new Map<string, number>();
@@ -169,7 +193,7 @@ export function presetSymbols(all: readonly string[]): string[] {
     return null;
   };
   const out: string[] = [];
-  for (const group of [...FX_PAIRS.map((p) => [p]), ...METALS, ...OILS]) { const s = best(group); if (s && !out.includes(s)) out.push(s); }
+  for (const group of groups) { const s = best(group); if (s && !out.includes(s)) out.push(s); }
   return out;
 }
 

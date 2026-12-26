@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { barTimeOf, closeReason, closedPips, closedMove, findSymbols, fmtMove, moveFor, positionFigures, symbolGroups, type MarketList, fmtBrokerTime, focusRange, historyTotals, indexOfTime, timeOfIndex, versionAtLeast, type ClosedTrade } from "../src/lib/terminal/math.ts";
-import { FX_PAIRS, LINK_CODE_MAX, entryProblem, fmtPips, linkCode, levelProblem, lotsForRisk, mergeTail, pipsFor, presetSymbols, moneyFor, rMultiple, snapLots, snapPrice, statusView, toBars, type Command, type SymbolInfo } from "../src/lib/terminal/math.ts";
+import { FOCUS, FX_PAIRS, LINK_CODE_MAX, entryProblem, focusSymbols, fmtPips, linkCode, levelProblem, lotsForRisk, mergeTail, pipsFor, presetSymbols, moneyFor, rMultiple, snapLots, snapPrice, statusView, toBars, type Command, type SymbolInfo } from "../src/lib/terminal/math.ts";
 import { accessLine, hasForex, homeFor } from "../src/lib/channels.ts";
 
 const xau: SymbolInfo = { s: "XAUUSD", digits: 2, point: 0.01, tick_size: 0.01, tick_value: 1, contract: 100, vol_min: 0.01, vol_max: 100, vol_step: 0.01, stops: 0, bid: 2400.0, ask: 2400.3, qt: 1, live: true };
@@ -262,4 +262,16 @@ test("a Bybit close is named for Bybit", () => {
   assert.equal(closeReason({ reason: "stopout", magic: 0 }, undefined, "pct"), "Liquidated");
   assert.equal(closeReason({ reason: "manual", magic: 0 }, undefined, "pct"), "Closed on Bybit");
   assert.equal(closeReason({ reason: "manual", magic: 0 }), "Closed in MT5");
+});
+
+test("the focus list finds the six markets under each broker's names", () => {
+  assert.equal(FOCUS.length, 6);
+  assert.deepEqual(focusSymbols(["EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "US500", "NAS100", "US30", "GER40", "BTCUSD", "XAGUSD"]),
+    ["XAUUSD", "EURUSD", "USDJPY", "NAS100", "US30", "GER40"], "plain names, in the list's order; US500, GBPUSD, silver and BTC stay off");
+  assert.deepEqual(focusSymbols(["EURUSDm", "USDJPYm", "GBPUSDm", "XAUUSDm", "USTECm", "US30m", "DE40m"]),
+    ["XAUUSDm", "EURUSDm", "USDJPYm", "USTECm", "US30m", "DE40m"], "a broker's ending and its own index names");
+  assert.deepEqual(focusSymbols(["EURUSD.s", "USDJPY.s", "GOLD", "US100.cash", "US30.cash", "GER40.cash"]),
+    ["GOLD", "EURUSD.s", "USDJPY.s", "US100.cash", "US30.cash", "GER40.cash"], "GOLD, and indices with their own ending");
+  assert.deepEqual(focusSymbols(["EURUSD", "EURUSD.pro", "USDJPY", "XAUUSD"]), ["XAUUSD", "EURUSD", "USDJPY"], "one of each, what the broker lacks is left out");
+  assert.deepEqual(focusSymbols(["BTCUSDT", "ETHUSDT"]), [], "a Bybit list has none of them");
 });

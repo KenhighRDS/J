@@ -7,7 +7,7 @@ import { api as liveApi, HISTORY_EA, TIMEFRAMES, usePolled, useTerminalState, ty
 import { UnitContext, useUnit } from "./unit";
 import { DRAW_COLORS, type Drawing, type Tool } from "../../lib/terminal/draw";
 import { startLines } from "../../lib/terminal/indicators";
-import { closedMove, findSymbols, fmtMove, fmtPrice, isBusy, levelProblem, moveFor, pipSizeOf, presetSymbols, snapPrice, symbolGroups, versionAtLeast, type ClosedTrade, type MarketList, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
+import { closedMove, findSymbols, focusSymbols, fmtMove, fmtPrice, isBusy, levelProblem, moveFor, pipSizeOf, presetSymbols, snapPrice, symbolGroups, versionAtLeast, type ClosedTrade, type MarketList, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
 import { PANELS_CHANNEL, readHit, readPanelMsg, type PanelMsg } from "../../lib/terminal/panels";
 import { scanPatterns } from "../../lib/terminal/patterns";
 import { AlertsPanel } from "./Alerts";
@@ -137,6 +137,14 @@ function SymbolPicker({ open, onClose, api, watch, onToggle, onSet }: { open: bo
   // the 28 currency pairs, gold, silver and oil, under the names this broker gives them
   const preset = useMemo(() => presetSymbols(all?.names ?? []).filter((s) => !watch.includes(s)), [all, watch]);
   const room = Math.max(0, 80 - watch.length);
+  // the few markets worth watching every day; offered until the watchlist is exactly that
+  const focus = useMemo(() => focusSymbols(all?.names ?? []), [all]);
+  const isFocus = focus.length > 0 && focus.length === watch.length && focus.every((s) => watch.includes(s));
+  const useFocus = () => {
+    const others = watch.filter((s) => !focus.includes(s)).length;
+    if (others > 0 && !window.confirm(`Replace your watchlist with the focus list? ${others} symbol${others === 1 ? "" : "s"} will be taken off it. Open trades, charts and alerts stay.`)) return;
+    onSet(focus);
+  };
   const chip = (key: string, label: string, n: number) => (
     <button key={key || "all"} type="button" onClick={() => setGroup(key)} aria-pressed={group === key}
       className={`focus-ring inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[13px] ${group === key ? "bg-text text-black" : "bg-surface-2 text-muted hover:text-text"}`}>
@@ -151,6 +159,13 @@ function SymbolPicker({ open, onClose, api, watch, onToggle, onSet }: { open: bo
           {chip("", "All", all?.names.length ?? 0)}
           {groups.map((g) => chip(g.name, g.name, g.count))}
         </div>
+      ) : null}
+      {focus.length && !isFocus && !group && !q ? (
+        <button type="button" onClick={useFocus} className="focus-ring mt-2 flex w-full items-start justify-between gap-3 rounded-[12px] border border-text/40 px-3 py-2.5 text-left hover:bg-surface-2">
+          <span className="min-w-0"><span className="block text-[14px] text-text">Use the focus list</span>
+            <span className="mt-0.5 block text-[12px] leading-snug text-muted">{focus.join(", ")}. The markets that move most for their spread, without near-copies. Replaces your watchlist.</span></span>
+          <span className="shrink-0 text-[13px] text-muted">{focus.length} symbols</span>
+        </button>
       ) : null}
       {preset.length && room > 0 && !group && !q ? (
         <button type="button" onClick={() => onSet([...watch, ...preset.slice(0, room)])} className="focus-ring mt-2 flex w-full items-center justify-between gap-3 rounded-[12px] border border-border px-3 py-2.5 text-left hover:bg-surface-2">
