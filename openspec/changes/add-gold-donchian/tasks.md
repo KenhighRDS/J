@@ -61,7 +61,7 @@
 
 ## 5. Auto trading in J_Terminal and the Terminal page
 
-- [ ] 5.1 `ea/J_Terminal.mq5`, new version:
+- [x] 5.1 `ea/J_Terminal.mq5`, new version:
   - parse `auto`;
   - size from equity, tick value and lot step;
   - refuse on too small, drift, age or existing limits, with reasons;
@@ -70,9 +70,9 @@
   - the general trailing skips such tickets.
   
   Verify: owner compile in 6.1; the logic is mirrored in `src/lib/terminal/autotrade.ts`, whose tests cover sizing, too small, drift and the trailing steps from the specs' examples.
-- [ ] 5.2 Terminal settings: "Auto-trade Gold Breakout" switch, risk % (0.25–2), unavailable state with reason, and the minimum account for the chosen risk at today's price. Verify: preview at 360/768/1440 for allowed, not allowed and on.
-- [ ] 5.3 Positions and History label auto trades "Gold Breakout, auto"; Activity lists opens and skips in pips. Verify: sim (`sim.ts`) gains an auto trade and a skip, with preview screenshots and unit tests for the labels.
-- [ ] 5.4 Update `docs/terminal.md` (Auto trading section, Not built yet list, developers notes). Verify: the section names every check and limit from the spec.
+- [x] 5.2 Terminal settings: "Auto-trade Gold Breakout" switch, risk % (0.25–2), unavailable state with reason, and the minimum account for the chosen risk at today's price. Verify: preview at 360/768/1440 for allowed, not allowed and on.
+- [x] 5.3 Positions and History label auto trades "Gold Breakout, auto"; Activity lists opens and skips in pips. Verify: sim (`sim.ts`) gains an auto trade and a skip, with preview screenshots and unit tests for the labels.
+- [x] 5.4 Update `docs/terminal.md` (Auto trading section, Not built yet list, developers notes). Verify: the section names every check and limit from the spec.
 
 ## 6. Integration and release checks
 

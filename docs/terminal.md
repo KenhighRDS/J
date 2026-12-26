@@ -77,6 +77,47 @@ By default it handles only trades you opened by hand or from J. Trades opened by
 to their own EA. "Also trail trades of other EAs" switches that off; two things moving the same stop is rarely what you
 want, so leave it unless that EA has no trailing of its own.
 
+## Auto trading
+
+A strategy's signals can open trades in a member's own MT5 by themselves. Only Gold Breakout can, for now
+(`docs/gold-breakout.md`). It is under Settings, "Auto trading", with a switch and a risk per trade.
+
+**Who can turn it on.** All of these must hold, and losing any of them stops new auto trades at once:
+- an admin allowed auto trading for the member (the "Auto trading" switch in Members, off for everyone by default);
+- the member gets the strategy's signals (its channel, off by default for Gold Breakout);
+- the member has the Terminal, an MT5 linked with J_Terminal (not the house account) and J_Terminal 1.14 or later;
+- the member switched it on. Settings says which of these is missing.
+
+The whole feature is also paused for everyone (setting `autotrade_paused`, on until the owner lifts it). While paused,
+members can still set their choice; nothing is queued.
+
+**Risk and size.** The member picks 0.25, 0.5 (default), 0.75, 1, 1.5 or 2% of equity. J_Terminal sizes each trade from
+the account's equity, that % and the stop distance, using MT5's own tick value, rounded down to the lot step and never
+above "Largest order". When even the smallest lot would risk more than twice the chosen %, the trade is skipped ("Account
+too small for 0.5% risk on this trade."). Below that, it opens at the smallest lot. Settings shows, at today's gold
+price, from which account size the smallest lot fits the chosen % and from which it still opens at up to twice it.
+
+**When it opens.** J queues an auto order for each eligible member when the strategy's signal arrives (`ingest-signal`
+calls `autotrade_queue`), only if the signal is at most 60 seconds old, the member's MT5 called in within the last
+10 seconds with trading on and MT5 allowing the EA to trade. One per member per signal, never retried. The order lives
+20 seconds. J_Terminal then checks, like a manual order: trading from J on, Algo Trading on, most open trades, the daily
+loss limit, a netting account not holding the other side, the lot limits, and that the price is within 0.1% of the
+signal's entry. Any failed check skips the trade and says why.
+
+**What it does in MT5.** It buys or sells at market with the stop 0.5% and the target 1% from its own fill price. Its
+stop then trails by the strategy's rule, not by the general trailing stop: from +0.5% in profit, 0.1% of the entry
+behind the best price, checked every minute, only tightened. The rule is kept per ticket in a file in MT5's files
+folder (`J_Terminal_auto_<login>.txt`), so it survives a restart of MT5 or the EA, and the best price is rebuilt from
+M1 bars. It runs whether "Allow new trades from J" is on or off. After opening, an auto trade does not copy later moves
+or the close of the house trade. The member can change or close it by hand like any other.
+
+**What the member sees.** Activity lists each auto order: "Waiting for MT5", "Sent to MT5", then "Opened" with the stop
+and the trailing start in pips, or "Skipped" with the reason. Trades and History tag the trade "Gold Breakout, auto".
+One notification when it opens and one when it is skipped, both opening the Terminal. Pips only, never money.
+
+**An older J_Terminal** never receives an auto order: J refuses it before anything is sent ("Update J_Terminal to 1.14
+or later for auto trading. Nothing was sent to the broker."), and Settings asks for the update.
+
 ## Scanner
 
 Pick one timeframe, press Scan. J reads the closed candles of every symbol in your watchlist on that timeframe and lists
@@ -196,6 +237,7 @@ against a simulated EA. Before any live account:
 4. Close MT5 mid-order and confirm the page says so and nothing is left half done.
 5. Set a price alert close to the market, close the page, and check the notification arrives. The alert sender (`terminal-alerts`) has not run against the live project yet.
 6. Version 1.12 (trade history) has not been compiled either. After compiling it, close a demo trade and compare its row in the History tab with MT5's own History tab: times, prices and how it closed.
+7. Version 1.14 (auto trading) has not been compiled either. On a demo, with the pause lifted for a test, check: the lot against the risk, the stop and target from the fill, the stop trailing each minute once +0.5% is reached, the rule surviving an EA restart (the file), the general trailing leaving the trade alone, and each skip reason in Activity.
 
 ## Not built yet
 
@@ -204,6 +246,7 @@ for now), measured pattern hit rates, your own custom indicators beyond EMA, Bol
 
 ## For developers
 
+- Auto trading: `20261226000200_strategy_autotrade.sql` (allowance, choices, `autotrade_queue`, the `a|` record handed to 1.14+ by `terminal_sync`, notices, `terminal_auto_tickets`). The `a|` record: `a|id|symbol|side|risk_pct|entry|signal_epoch|drift|sl|tp|trail_start|trail_dist|label|ttl_ms`, levels as shares of the price. The EA side is `RunAuto` and `AutoTrail` in `J_Terminal.mq5`; `src/lib/terminal/autotrade.ts` repeats its sizing, drift and trailing rules with tests, so keep the two in step. Preview: `/__preview/terminal?auto=on|blocked`.
 - Trade history: `20261216000100_terminal_history.sql`. `terminal_sync` is now a thin layer over the earlier function (renamed `terminal_sync_core`, not callable from outside): it stores `hist` and ends its answer with `h|<close time in ms of the newest trade held>`, which is what tells the EA to send more.
 - Database: `supabase/migrations/20261214000100_access_expiry.sql`, `20261214000200_terminal.sql`. Every table is closed to the app; all access is through `terminal_*` functions. The EA authenticates with its link key in `terminal_sync(key, snapshot)`.
 - Tests: `supabase/tests/assertions.sql` (blocks "access that runs out" and "terminal"), `tests/terminal-*.test.ts`.

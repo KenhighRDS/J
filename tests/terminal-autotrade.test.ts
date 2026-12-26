@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { autoLots, driftOk, levelsFromFill, minAccount, trailStop } from "../src/lib/terminal/autotrade.ts";
+import { accountNeed, autoLots, autoTagOf, driftOk, levelsFromFill, minAccount, ruleNote, trailStop } from "../src/lib/terminal/autotrade.ts";
 
 // XAUUSD with 100 oz per lot: a tick of 0.01 is worth 1.00 per lot
 const gold = { tickSize: 0.01, tickValue: 1, volMin: 0.01, volStep: 0.01, volMax: 100, maxLot: 5 };
@@ -62,4 +62,26 @@ test("Activity names the strategy: opened in pips, or skipped with the reason", 
   const skipped = statusView({ ...base, status: "rejected", message: "Account too small for 0.5% risk on this trade." }, 2);
   assert.deepEqual([skipped.label, skipped.tone, skipped.detail], ["Skipped", "bad", "Gold Breakout, auto: Buy XAUUSDm. Account too small for 0.5% risk on this trade."]);
   assert.equal(statusView({ ...base, status: "queued" }).label, "Waiting for MT5");
+});
+
+test("auto trades are named by ticket, from the list or the page's own recent commands", () => {
+  const known = { "5552": { label: "Gold Breakout", tag: "teal" } };
+  assert.deepEqual(autoTagOf(5552, known), { key: "auto:5552", name: "Gold Breakout, auto", tag: "teal" });
+  assert.equal(autoTagOf(5541, known), null, "a trade opened by hand has no tag");
+  assert.equal(autoTagOf(null, known), null);
+  const recent = [{ kind: "auto", status: "done", ticket: 6001, auto: { label: "Gold Breakout" } }, { kind: "auto", status: "rejected", ticket: 6002, auto: { label: "Gold Breakout" } }];
+  assert.equal(autoTagOf(6001, {}, recent)?.name, "Gold Breakout, auto", "just opened, not listed yet");
+  assert.equal(autoTagOf(6002, {}, recent), null, "a skipped one never opened a trade");
+});
+
+test("the settings explain the rule in pips and the account the risk needs", () => {
+  const rule = { sl: 0.005, tp: 0.01, trail_start: 0.005, trail_dist: 0.001, drift: 0.001 };
+  assert.equal(ruleNote(rule, 3600, 0.1), "Stop 180 pips from the entry, target 360 pips. The stop trails from +180 pips, 36 pips behind the best price. Skipped when the price has moved more than 36 pips from the signal.");
+  assert.match(ruleNote(rule, 0, 0), /^Stop 0\.5% from the entry, target 1%/);
+  const gold = { symbol: "XAUUSD", digits: 2, point: 0.01, tick_size: 0.01, tick_value: 1, vol_min: 0.01, vol_step: 0.01, bid: 3599.7, ask: 3600 };
+  // the smallest lot loses 18 at a 0.5% stop: 0.5% of 3,600 = 18, 1% of 1,800 = 18
+  assert.deepEqual(accountNeed(gold, rule, 0.5), { full: 3600, half: 1800, lot: 0.01 });
+  assert.deepEqual(accountNeed(gold, rule, 1), { full: 1800, half: 900, lot: 0.01 });
+  assert.equal(accountNeed(null, rule, 1), null);
+  assert.equal(accountNeed({ ...gold, tick_value: null }, rule, 1), null, "no tick value from MT5 yet");
 });

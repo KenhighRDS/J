@@ -1075,6 +1075,7 @@ do $$ declare k text := (select t.k from _term t where t.who = 'sub'); sid uuid 
   select id, (auto ->> 't')::bigint into cid, t from public.terminal_commands where signal_id = sid;
   r := public.terminal_sync(k, '{"v":"1.14"}');
   assert r like '%;a|' || cid || '|XAUUSDm|buy|1.00|3600|' || t || '|0.001|0.005|0.01|0.005|0.001|Gold Breakout|%', format('the auto record: %s', r);
+  assert array_length(string_to_array(split_part(substr(r, strpos(r, ';a|') + 1), ';', 1), '|'), 1) = 14, 'always 14 fields, so the EA reads each in its place';
   assert r not like '%;c|' || cid || '%', 'not also as an ordinary command';
   assert (select status from public.terminal_commands where id = cid) = 'sent', 'marked sent';
   -- filled: the member is told in pips
@@ -1107,6 +1108,12 @@ set role authenticated; set request.jwt.claim.sub = '22222222-2222-2222-2222-222
 do $$ declare c jsonb; begin
   select x into c from jsonb_array_elements(public.terminal_state() -> 'commands') x where x ->> 'kind' = 'auto' and x ->> 'status' = 'done';
   assert c -> 'auto' ->> 'label' = 'Gold Breakout' and (c ->> 'ticket')::bigint = 8801, 'the page sees the auto trade with its strategy and ticket';
+  assert public.terminal_auto_tickets() = '{"8801":{"label":"Gold Breakout","tag":"teal"}}'::jsonb, format('auto trades by ticket, opened ones only: %s', public.terminal_auto_tickets());
+end $$;
+set request.jwt.claim.sub = '33333333-3333-3333-3333-333333333333';
+do $$ declare ok boolean := false; begin
+  begin ok := public.terminal_auto_tickets() ->> '8801' is null; exception when others then ok := sqlerrm = 'no terminal access'; end;
+  assert ok, 'another member never sees them';
 end $$;
 reset role;
 rollback;

@@ -2,13 +2,17 @@
 import { useState } from "react";
 import { closeReason, closedMove, fmtBrokerTime, fmtMove, fmtPrice, historyTotals, type ClosedTrade } from "../../lib/terminal/math";
 import { useUnit } from "./unit";
+import { StrategyTag } from "../../components/StrategyTag";
+import type { Strategy } from "../../lib/strategy";
 
 const th = "whitespace-nowrap px-3 py-2 text-left text-[12px] font-normal text-muted";
 const td = "whitespace-nowrap px-3 py-2 font-mono text-[13px] tabular";
 
-export function History({ trades, symbol, eaVersion, eaOk, online, onOpen, open, marks, onMarks }: {
+export function History({ trades, autoTag, symbol, eaVersion, eaOk, online, onOpen, open, marks, onMarks }: {
   /** null while the first answer is on its way */
-  trades: ClosedTrade[] | null; symbol: string | null; eaVersion: string | null; eaOk: boolean; online: boolean;
+  trades: ClosedTrade[] | null;
+  /** the strategy that opened a trade by itself, by position ticket */
+  autoTag?: (ticket: number | null) => Strategy | null; symbol: string | null; eaVersion: string | null; eaOk: boolean; online: boolean;
   onOpen: (t: ClosedTrade) => void;
   /** the trade the chart was last taken to */
   open: number | null;
@@ -57,13 +61,14 @@ export function History({ trades, symbol, eaVersion, eaOk, online, onOpen, open,
             <thead><tr className="border-b border-border"><th className={th}>Closed</th><th className={th}>Symbol</th><th className={th}>Side</th><th className={th}>{unit === "pct" ? "Size" : "Lots"}</th><th className={th}>Opened</th><th className={th}>Open</th><th className={th}>Close</th><th className={`${th} text-right`}>Result</th><th className={th}>How it closed</th></tr></thead>
             <tbody>
               {list.map((t) => {
-                const d = t.digits ?? 5, pips = closedMove(unit, t), on = open === t.deal;
+                const d = t.digits ?? 5, pips = closedMove(unit, t), on = open === t.deal, auto = autoTag?.(t.position_id) ?? null;
                 return (
                   <tr key={t.deal} className={`border-b border-border/60 last:border-b-0 ${on ? "bg-surface-2" : ""}`}>
                     <td className={`${td} text-muted`}>{fmtBrokerTime(t.closed_at)}</td>
                     <td className="px-3 py-2">
                       <button type="button" onClick={() => onOpen(t)} aria-label={`Show the ${t.symbol} trade closed ${fmtBrokerTime(t.closed_at)} on the chart`} title="Show on the chart"
                         className="focus-ring rounded-md text-[13px] text-text underline decoration-border underline-offset-4">{t.symbol}</button>
+                      {auto ? <span className="mt-1 block"><StrategyTag strategy={auto} /></span> : null}
                     </td>
                     <td className={`px-3 py-2 text-[13px] ${t.side === "buy" ? "text-buy" : "text-sell"}`}>{t.side === "buy" ? "Buy" : "Sell"}</td>
                     <td className={td}>{t.volume}</td>

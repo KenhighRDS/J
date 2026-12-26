@@ -169,8 +169,10 @@ begin
       loop
         taken := taken || a.id;
         autos := autos || ';' || concat_ws('|', 'a', a.id, translate(coalesce(a.symbol, ''), '|;', ''), a.side,
-          a.auto ->> 'risk', a.auto ->> 'entry', a.auto ->> 't', a.auto ->> 'drift', a.auto ->> 'sl', a.auto ->> 'tp',
-          a.auto ->> 'trail_start', a.auto ->> 'trail_dist', translate(coalesce(a.auto ->> 'label', ''), '|;,', ''), a.ttl);
+          -- every field is present, empty when unknown (concat_ws would drop a null and shift the rest)
+          coalesce(a.auto ->> 'risk', ''), coalesce(a.auto ->> 'entry', ''), coalesce(a.auto ->> 't', ''), coalesce(a.auto ->> 'drift', ''),
+          coalesce(a.auto ->> 'sl', ''), coalesce(a.auto ->> 'tp', ''), coalesce(a.auto ->> 'trail_start', ''), coalesce(a.auto ->> 'trail_dist', ''),
+          translate(coalesce(a.auto ->> 'label', ''), '|;,', ''), coalesce(a.ttl::text, ''));
       end loop;
     else
       update public.terminal_commands set status = 'rejected', done_at = now(),
@@ -274,3 +276,21 @@ revoke all on function public.terminal_version_at_least(text, text), public.term
 revoke all on function public.terminal_broker_symbol(uuid, text), public.autotrade_blocker(uuid, text), public.autotrade_queue(uuid), public.autotrade_notice() from authenticated;
 grant execute on function public.autotrade_queue(uuid) to service_role;
 grant execute on function public.autotrade_state(), public.autotrade_set(text, boolean, numeric) to authenticated;
+
+-- The auto trades of the account the page is on, by MT5 position ticket: Positions and History name the strategy that
+-- opened them (a broker rewrites the closing deal's comment, so the trade itself cannot say).
+create function public.terminal_auto_tickets() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare own uuid;
+begin
+  if not public.terminal_ok() then raise exception 'no terminal access' using errcode = '42501'; end if;
+  own := public.terminal_own_link();
+  if own is null then return '{}'::jsonb; end if;
+  return coalesce((select jsonb_object_agg(x.ticket::text, jsonb_build_object('label', x.label, 'tag', x.tag)) from (
+    select c.ticket, coalesce(nullif(c.auto ->> 'label', ''), 'Auto') as label, sc.tag from public.terminal_commands c
+      left join public.signal_channels sc on sc.key = c.auto ->> 'channel'
+     where c.link_id = own and c.kind = 'auto' and c.status = 'done' and c.ticket is not null
+     order by c.created_at desc limit 1000) x), '{}'::jsonb);
+end $$;
+revoke all on function public.terminal_auto_tickets() from public, anon;
+grant execute on function public.terminal_auto_tickets() to authenticated;

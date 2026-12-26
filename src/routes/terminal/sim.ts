@@ -4,6 +4,13 @@ import type { Account, Alert, Settings, TerminalApi, TerminalEvent, TerminalStat
 import type { Drawing } from "../../lib/terminal/draw";
 import { FX_PAIRS, type ClosedTrade, type Command, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
 import type { Bar } from "../../lib/terminal/types";
+import type { AutotradeState } from "../../lib/terminal/autotrade";
+
+/** ?auto=blocked: no allowance; ?auto=on: Gold Breakout auto trading on, with one auto trade open and one skipped;
+ *  otherwise allowed and off. */
+type AutoMode = "off" | "blocked" | "on";
+const autoMode = (): AutoMode => { const v = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("auto"); return v === "blocked" || v === "on" ? v : "off"; };
+const GOLD_RULE = { sl: 0.005, tp: 0.01, trail_start: 0.005, trail_dist: 0.001, drift: 0.001, max_age_sec: 60 };
 
 const TF_SEC: Record<Tf, number> = { M1: 60, M5: 300, M15: 900, M30: 1800, H1: 3600, H4: 14400, D1: 86400, W1: 604800 };
 type Spec = { s: string; digits: number; base: number; vol: number; tv: number };
@@ -59,7 +66,7 @@ export type SimMode = "live" | "fresh" | "viewer" | "offline" | "empty";
 export function makeSim(mode: SimMode = "live", first: Venue = "mt5"): TerminalApi {
   const sims = { mt5: makeVenueSim(mode, "mt5"), bybit: makeVenueSim(mode, "bybit") };
   let venue: Venue = first;
-  const info = (v: Venue): VenueInfo => ({ own: mode !== "fresh" && mode !== "viewer", house: false, online: mode !== "offline", ea_version: v === "bybit" ? "1.20" : "1.13" });
+  const info = (v: Venue): VenueInfo => ({ own: mode !== "fresh" && mode !== "viewer", house: false, online: mode !== "offline", ea_version: v === "bybit" ? "1.20" : "1.14" });
   // every call goes to the account the page is on, as the database's own functions do
   const route = Object.fromEntries(Object.keys(sims.mt5).map((k) => [k, (...a: unknown[]) => (sims[venue] as unknown as Record<string, (...x: unknown[]) => unknown>)[k](...a)]));
   return {
@@ -77,7 +84,7 @@ function makeVenueSim(mode: SimMode, venue: Venue): TerminalApi {
   const price = new Map<string, number>(SPECS.map((x) => [x.s, barsOf(x.s, "H1")[599].c]));
   let linked = mode !== "fresh", watch = mode === "empty" ? [] : SPECS.map((x) => x.s), seq = 5550, evId = 1;
   const settings: Settings = { trading_enabled: mode !== "empty", max_lot: 1, max_positions: 8, daily_loss_limit: 500, trail_enabled: true, trail_scope: "manual", trail_atr_period: 14, trail_atr_tf: "H1", trail_atr_mult: 2, trail_start_atr: 1, trail_step_atr: 0.25, max_value: 5000 };
-  const account: Account = { login: "50012345", server: "Demo-Server", company: "Simulated broker", currency: "USD", balance: 10000, equity: 10000, margin: 0, margin_free: 10000, leverage: 100, trade_allowed: true, hedging: true, ea_version: "1.12", house: true };
+  const account: Account = { login: "50012345", server: "Demo-Server", company: "Simulated broker", currency: "USD", balance: 10000, equity: 10000, margin: 0, margin_free: 10000, leverage: 100, trade_allowed: true, hedging: true, ea_version: "1.14", house: true };
   if (bybit) Object.assign(account, { login: "bybit-1048576", server: "Bybit", company: "Bybit", currency: "USDT", balance: 2500, equity: 2500, margin: 0, margin_free: 2500, leverage: 0, hedging: false, ea_version: "1.20", house: false });
   const xau = price.get(bybit ? "BTCUSDT" : "XAUUSD")!, jpy = price.get(bybit ? "ETHUSDT" : "USDJPY.s")!;
   const positions: Position[] = mode === "empty" ? [] : bybit ? [
@@ -89,6 +96,19 @@ function makeVenueSim(mode: SimMode, venue: Venue): TerminalApi {
   ];
   const orders: PendingOrder[] = mode === "empty" ? [] : bybit ? [{ ticket: 7340030, symbol: "BTCUSDT", type: "buy_limit", volume: 0.01, price: +(xau * 0.985).toFixed(1), sl: +(xau * 0.972).toFixed(1), tp: +(xau * 1.01).toFixed(1), magic: 0, comment: "", placed_at: now0 - 1200 }] : [{ ticket: 5547, symbol: "XAUUSD", type: "buy_limit", volume: 0.1, price: +(xau - 11).toFixed(2), sl: +(xau - 19).toFixed(2), tp: +(xau + 9).toFixed(2), magic: 770077, comment: "J:1c0ffee1", placed_at: now0 - 1200 }];
   const commands: Command[] = []; const events: TerminalEvent[] = mode === "empty" || bybit ? [] : [{ id: evId++, at: new Date(Date.now() - 240000).toISOString(), kind: "trail", body: `Stop trailed: BUY XAUUSD #5541 to ${(xau - 15).toFixed(2)}` }];
+  // Gold Breakout auto trading
+  const auto = autoMode();
+  const autoChoice = { enabled: auto === "on", risk_pct: auto === "on" ? 1 : 0.5 };
+  if (auto === "on" && !bybit && mode !== "empty") {
+    const fill = +(xau * 0.9952).toFixed(2), best = +(xau * 1.0004).toFixed(2), ago = (min: number) => new Date(Date.now() - min * 60000).toISOString();
+    const rule = { label: "Gold Breakout", risk: 1, sl: GOLD_RULE.sl, tp: GOLD_RULE.tp, trail_start: GOLD_RULE.trail_start, trail_dist: GOLD_RULE.trail_dist };
+    positions.unshift({ ticket: 5552, symbol: "XAUUSD", side: "buy", volume: 0.05, price_open: fill, sl: +(best - fill * GOLD_RULE.trail_dist).toFixed(2), tp: +(fill * 1.01).toFixed(2), price_current: xau, profit: 0, swap: 0, magic: 770077, comment: "J:a17b0c2d", opened_at: now0 - 4200 });
+    commands.push(
+      { id: "a17b0c2d-0000-4000-8000-000000000001", kind: "auto", symbol: "XAUUSD", side: "buy", order_type: "market", volume: 0, price: fill, sl: null, tp: null, ticket: 5552, status: "done", created_at: ago(70), expires_at: ago(69.7), sent_at: ago(70), done_at: ago(70), retcode: 10009, message: "Request completed", fill_price: fill, fill_volume: 0.05, auto: rule },
+      { id: "a17b0c2d-0000-4000-8000-000000000002", kind: "auto", symbol: "XAUUSD", side: "sell", order_type: "market", volume: 0, price: +(xau * 0.985).toFixed(2), sl: null, tp: null, ticket: null, status: "rejected", created_at: ago(1500), expires_at: ago(1499.7), sent_at: ago(1500), done_at: ago(1500), retcode: 0, message: `The price moved more than 0.10% from the signal (${(xau * 0.985).toFixed(2)}, now ${(xau * 0.9862).toFixed(2)}). Not opened.`, fill_price: null, fill_volume: null, auto: rule },
+    );
+    events.unshift({ id: evId++, at: ago(3), kind: "trail", body: `Gold Breakout, auto: stop trailed on XAUUSD #5552 to ${(best - fill * GOLD_RULE.trail_dist).toFixed(2)}` });
+  }
   const specOf = (s: string) => SPECS.find((x) => x.s === s)!;
   // closed trades, laid on the hourly candles so their marks sit on real bars: [symbol, bars back at open, bars held, side, how it closed]
   let dealId = 88100;
@@ -105,6 +125,14 @@ function makeVenueSim(mode: SimMode, venue: Venue): TerminalApi {
     return { deal: dealId++, position_id: dealId + 4000, symbol: sym, side, volume: bybit ? (sym === "BTCUSDT" ? 0.01 : sym === "ETHUSDT" ? 0.2 : 4) : sym === "XAUUSD" ? 0.2 : 0.5, price_open: a.c, price_close: z.c, opened_at: a.t + 1500, closed_at: z.t + 900, closed_msc: (z.t + 900) * 1000,
       sl: why === "sl" ? z.c : null, tp: why === "tp" ? z.c : null, reason: why, magic: why === "expert" ? 770077 : 0, comment: "", digits: d };
   });
+  // a closed Gold Breakout auto trade: its stop trailed into profit, then was hit
+  if (auto === "on" && !bybit && mode !== "empty") {
+    const b = barsOf("XAUUSD", "H1"), o = b[599 - 52], z = b[599 - 40], at = new Date((o.t + 300) * 1000).toISOString();
+    const lo = Math.min(o.c, z.c), hi = Math.max(o.c, z.c), side = z.c >= o.c ? "buy" as const : "sell" as const;
+    closed.push({ deal: dealId++, position_id: 5533, symbol: "XAUUSD", side, volume: 0.05, price_open: side === "buy" ? lo : hi, price_close: side === "buy" ? hi : lo, opened_at: o.t + 300, closed_at: z.t + 600, closed_msc: (z.t + 600) * 1000,
+      sl: side === "buy" ? hi : lo, tp: null, reason: "sl", magic: 770077, comment: "[sl]", digits: 2 });
+    commands.push({ id: "a17b0c2d-0000-4000-8000-000000000003", kind: "auto", symbol: "XAUUSD", side, order_type: "market", volume: 0, price: o.c, sl: null, tp: null, ticket: 5533, status: "done", created_at: at, expires_at: at, sent_at: at, done_at: at, retcode: 10009, message: "Request completed", fill_price: o.c, fill_volume: 0.05, auto: { label: "Gold Breakout", risk: 1, sl: GOLD_RULE.sl, tp: GOLD_RULE.tp, trail_start: GOLD_RULE.trail_start, trail_dist: GOLD_RULE.trail_dist } });
+  }
   const info = (s: string): SymbolInfo => { const sp = specOf(s), p = price.get(s)!, pt = 1 / 10 ** sp.digits, spread = pt * (s === "XAUUSD" ? 30 : bybit ? 1 : 12);
     const lot = bybit ? (s === "BTCUSDT" ? 0.001 : s === "ETHUSDT" ? 0.01 : s === "SOLUSDT" ? 0.1 : 1) : 0.01;
     return { s, digits: sp.digits, point: pt, tick_size: pt, tick_value: sp.tv, contract: bybit ? 1 : 100, vol_min: lot, vol_max: bybit ? lot * 100000 : 100, vol_step: lot, stops: 0, bid: +p.toFixed(sp.digits), ask: +(p + spread).toFixed(sp.digits), qt: Math.floor(Date.now() / 1000), live: mode !== "offline" }; };
@@ -224,6 +252,20 @@ function makeVenueSim(mode: SimMode, venue: Venue): TerminalApi {
     alertRemove: async (id) => { const k = alerts.findIndex((x) => x.id === id); if (k >= 0) alerts.splice(k, 1); return null; },
     leverage: async (symbol, leverage) => { if (!bybit) throw new Error("Leverage is set in MT5, not from J."); return add({ kind: "leverage", symbol, volume: leverage }); },
     venues: async () => { throw new Error("routed by makeSim"); },
+    autotrade: async (): Promise<AutotradeState> => {
+      const g = info("XAUUSD");
+      return { paused: false, strategies: [{ key: "gold_breakout", label: "Gold Breakout", tag: "teal", rule: GOLD_RULE,
+        blocker: auto === "blocked" ? "An admin has not allowed auto trading for you." : null, enabled: autoChoice.enabled, risk_pct: autoChoice.risk_pct,
+        symbol: { symbol: g.s, digits: g.digits ?? 2, point: g.point ?? 0.01, tick_size: g.tick_size ?? 0.01, tick_value: g.tick_value ?? 1, vol_min: g.vol_min ?? 0.01, vol_step: g.vol_step ?? 0.01, bid: g.bid ?? null, ask: g.ask ?? null } }] };
+    },
+    autoTickets: async () => Object.fromEntries(commands.filter((c) => c.kind === "auto" && c.status === "done" && c.ticket != null).map((c) => [String(c.ticket), { label: c.auto?.label ?? "Auto", tag: "teal" }])),
+    autotradeSet: async (_channel, enabled, risk) => {
+      await pause(120);
+      if (risk < 0.25 || risk > 2) throw new Error("Risk per trade must be between 0.25% and 2%.");
+      if (enabled && auto === "blocked") throw new Error("An admin has not allowed auto trading for you.");
+      Object.assign(autoChoice, { enabled, risk_pct: risk });
+      return null;
+    },
     useVenue: async () => null,
     patternWatch: async (tfs, members) => { patternTfs = tfs.slice(); patternMembers = members; return null; },
     history: async (limit = 200, before = null) => { await pause(120); return closed.filter((t) => before == null || t.closed_msc < before).sort((a, b) => b.closed_msc - a.closed_msc).slice(0, limit).map((t) => ({ ...t })); },

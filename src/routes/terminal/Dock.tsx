@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import { fmtMove, fmtPrice, isBusy, moveFor, pipSizeOf, statusView, type Command, type PendingOrder, type Position, type SymbolInfo } from "../../lib/terminal/math";
 import type { TerminalEvent } from "../../lib/terminal/api";
 import { useUnit } from "./unit";
+import { StrategyTag } from "../../components/StrategyTag";
+import type { Strategy } from "../../lib/strategy";
 
 const th = "whitespace-nowrap px-3 py-2 text-left text-[12px] font-normal text-muted";
 const td = "whitespace-nowrap px-3 py-2 font-mono text-[13px] tabular";
@@ -32,8 +34,10 @@ function LevelCell({ value, digits, label, onSave, disabled }: { value: number |
     className="focus-ring h-7 w-[92px] rounded-md border border-chrome-3 bg-black px-1.5 font-mono text-[13px] tabular outline-none" />;
 }
 
-export function Positions({ positions, symbols, commands, canAct, onPick, onModify, onClose }: {
+export function Positions({ positions, symbols, commands, autoTag, canAct, onPick, onModify, onClose }: {
   positions: Position[]; symbols: SymbolInfo[]; commands: Command[]; canAct: boolean;
+  /** the strategy that opened a trade by itself, if one did */
+  autoTag?: (ticket: number | null) => Strategy | null;
   onPick: (symbol: string) => void; onModify: (p: Position, sl: number | null, tp: number | null) => void; onClose: (p: Position, lots: number | null) => void;
 }) {
   const [part, setPart] = useState<{ ticket: number; lots: string } | null>(null);
@@ -48,10 +52,10 @@ export function Positions({ positions, symbols, commands, canAct, onPick, onModi
         <thead><tr className="border-b border-border"><th className={th}>Symbol</th><th className={th}>Side</th><th className={th}>{unit === "pct" ? "Size" : "Lots"}</th><th className={th}>Open</th><th className={th}>Stop</th><th className={th}>Target</th><th className={th}>Price</th><th className={`${th} text-right`}>Result</th><th className={th}><span className="sr-only">Actions</span></th></tr></thead>
         <tbody>
           {positions.map((p) => {
-            const d = symbols.find((s) => s.s === p.symbol)?.digits ?? 5, busy = commands.some((c) => c.ticket === p.ticket && isBusy(c)), pl = pipsOf(p);
+            const d = symbols.find((s) => s.s === p.symbol)?.digits ?? 5, busy = commands.some((c) => c.ticket === p.ticket && isBusy(c)), pl = pipsOf(p), auto = autoTag?.(p.ticket) ?? null;
             return (
               <tr key={p.ticket} className="border-b border-border/60 last:border-b-0">
-                <td className="px-3 py-2"><button type="button" onClick={() => onPick(p.symbol)} className="focus-ring rounded-md text-[13px] text-text underline decoration-border underline-offset-4">{p.symbol}</button></td>
+                <td className="px-3 py-2"><button type="button" onClick={() => onPick(p.symbol)} className="focus-ring rounded-md text-[13px] text-text underline decoration-border underline-offset-4">{p.symbol}</button>{auto ? <span className="mt-1 block"><StrategyTag strategy={auto} /></span> : null}</td>
                 <td className={`px-3 py-2 text-[13px] ${p.side === "buy" ? "text-buy" : "text-sell"}`}>{p.side === "buy" ? "Buy" : "Sell"}</td>
                 <td className={td}>{p.volume}</td>
                 <td className={td}>{fmtPrice(p.price_open, d)}</td>

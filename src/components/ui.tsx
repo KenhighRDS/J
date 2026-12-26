@@ -86,10 +86,10 @@ export function Empty({ title, body, action }: { title: string; body?: string; a
   );
 }
 
-export function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
+export function Toggle({ on, onChange, label, disabled }: { on: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
   return (
-    <button type="button" role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)}
-      className={`focus-ring relative h-7 w-12 rounded-full transition ${on ? "chrome-bg" : "bg-surface-2 border border-border"}`}>
+    <button type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)}
+      className={`focus-ring relative h-7 w-12 shrink-0 rounded-full transition disabled:cursor-not-allowed disabled:opacity-40 ${on ? "chrome-bg" : "bg-surface-2 border border-border"}`}>
       <span className={`absolute top-1 h-5 w-5 rounded-full transition ${on ? "left-6 bg-black" : "left-1 bg-muted"}`} />
     </button>
   );

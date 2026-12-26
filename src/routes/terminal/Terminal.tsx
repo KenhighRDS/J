@@ -16,6 +16,7 @@ import { INDICATORS, type ChartFocus, type ChartLine, type ChartPosition, type C
 import { Activity, Orders, Positions } from "./Dock";
 import { DrawTools } from "./Draw";
 import { History } from "./History";
+import { autoTagOf } from "../../lib/terminal/autotrade";
 import { Scanner, patternName, type Scan, type ScanHit } from "./Scanner";
 import { LinkSteps, SettingsPanel } from "./Setup";
 import { Ticket, emptyDraft, type Draft } from "./Ticket";
@@ -294,6 +295,10 @@ function Desk({ api, previewCode, venue, switcher }: { api: TerminalApi; preview
   const history = histPoll.data, refreshHistory = histPoll.refresh, openCount = positions.length;
   useEffect(() => { if (!histOn) return; const t = setTimeout(refreshHistory, 3000); return () => clearTimeout(t); }, [histOn, openCount, refreshHistory]);
   const eaOk = versionAtLeast(state?.account?.ea_version, HISTORY_EA);
+  // auto trades of a strategy, by ticket: fetched again whenever one more opens
+  const autoDone = commands.filter((c) => c.kind === "auto" && c.status === "done").length;
+  const autoPoll = usePolled(histOn ? () => api.autoTickets() : null, 60000, `a${histOn}|${autoDone}`);
+  const autoTag = useCallback((ticket: number | null | undefined) => autoTagOf(ticket, autoPoll.data ?? {}, commands), [autoPoll.data, commands]);
 
   // alerts and what they sent
   const alertsPoll = usePolled(linked ? () => api.alerts() : null, 4000, `a${linked}`);
@@ -737,9 +742,9 @@ function Desk({ api, previewCode, venue, switcher }: { api: TerminalApi; preview
               <div id="jt-dock-body" className={`min-h-[220px] ${panelOnly ? "min-h-0 flex-1 overflow-y-auto" : "lg:min-h-0 lg:flex-1 lg:overflow-y-auto"}`} role="tabpanel">
                 {tabOn === "trade" ? <div className={`mx-auto max-w-[420px] ${narrowOnly}`}>{ticket}</div> : null}
                 {tabOn === "watchlist" ? <div className={narrowOnly}>{watchlist}</div> : null}
-                {tabOn === "positions" ? <Positions positions={positions} symbols={symbols} commands={commands} canAct={online} onPick={pick} onModify={modifyPos} onClose={closePos} /> : null}
+                {tabOn === "positions" ? <Positions positions={positions} symbols={symbols} commands={commands} autoTag={autoTag} canAct={online} onPick={pick} onModify={modifyPos} onClose={closePos} /> : null}
                 {tabOn === "orders" ? <Orders orders={orders} symbols={symbols} commands={commands} canAct={online} onPick={pick} onModify={modifyOrd} onCancel={cancelOrd} /> : null}
-                {tabOn === "history" ? <History trades={history} symbol={symbol} eaVersion={state.account?.ea_version ?? null} eaOk={eaOk} online={online} onOpen={openTrade} open={focus?.deal ?? null}
+                {tabOn === "history" ? <History trades={history} autoTag={autoTag} symbol={symbol} eaVersion={state.account?.ea_version ?? null} eaOk={eaOk} online={online} onOpen={openTrade} open={focus?.deal ?? null}
                   marks={histMarks} onMarks={setMarks} /> : null}
                 {tabOn === "activity" ? <Activity commands={commands} events={state.events ?? []} symbols={symbols} /> : null}
                 {tabOn === "alerts" ? <AlertsPanel api={api} data={alertsPoll.data} symbol={symbol} sym={sym} canAdd={!!sym?.live && sym.bid != null} onChanged={refreshAlerts} onPick={pick} seed={seed} /> : null}

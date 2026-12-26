@@ -9,7 +9,11 @@
 //|      reports what the broker answered;                           |
 //|   3. trails the stop of open trades with the gold EA's ATR rule; |
 //|   4. sends J the closed trades it does not have yet (prices and  |
-//|      times only), so the history shows on the J chart.           |
+//|      times only), so the history shows on the J chart;           |
+//|   5. opens a strategy's auto trades (Gold Breakout) when the     |
+//|      member turned them on in J: sized from this account's       |
+//|      equity, refused when the price moved or a limit says no,    |
+//|      then managed here with the strategy's own trailing stop.    |
 //|                                                                  |
 //| Setup: attach to ONE chart (any symbol), paste the connection    |
 //| code from J (Terminal > Link MT5) into "InpLink", allow          |
@@ -21,12 +25,12 @@
 //| here again; a stop is only ever tightened.                       |
 //+------------------------------------------------------------------+
 #property copyright "J"
-#property version   "1.13"
+#property version   "1.14"
 #property description "J Terminal link: prices and trades between this MT5 and the J web terminal."
 
 #include <Trade/Trade.mqh>
 
-#define JT_VERSION "1.13"
+#define JT_VERSION "1.14"
 #define JT_HIST_BATCH 40                   // closed trades sent to J per call
 #define JT_HIST_DAYS  365                  // how far back the first upload of the trade history goes
 
@@ -81,6 +85,10 @@ bool   g_histDirty = true;                 // a trade may have closed since the 
 string g_atrSym[]; int g_atrHandle[];
 ulong  g_trTicket[]; datetime g_trNext[]; datetime g_trSaid[];
 ulong  g_nextTrail = 0;
+// auto trades of a strategy: their own trailing rule per ticket (kept in a file, so it survives a restart)
+ulong  g_auTicket[]; int g_auSide[]; double g_auEntry[], g_auTs[], g_auTd[], g_auPeak[]; string g_auLabel[]; datetime g_auSaid[];
+long   g_auMinute = -1;                    // the minute the auto trailing last ran
+int    AutoIdx(ulong ticket);              // defined with the auto trades below; the general trailing skips them
 
 //+------------------------------------------------------------------+
 //| small helpers                                                    |
@@ -268,6 +276,7 @@ void Trail()
       if(ticket == 0 || !PositionSelectByTicket(ticket)) continue;
       long magic = PositionGetInteger(POSITION_MAGIC);
       if(g_trailScope == 0 && magic != 0 && magic != InpMagic) continue;   // another EA's trade: that EA manages it
+      if(AutoIdx(ticket) >= 0) continue;                                     // an auto trade follows its strategy's own rule
       string sym = PositionGetString(POSITION_SYMBOL);
       int slot = TrailSlot(ticket);
       if(now < g_trNext[slot]) continue;
@@ -320,6 +329,113 @@ void Trail()
            }
         }
      }
+  }
+
+//+------------------------------------------------------------------+
+//| auto trades: the strategy's trailing rule, per ticket            |
+//+------------------------------------------------------------------+
+string AutoFile() { return "J_Terminal_auto_" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)) + ".txt"; }
+int AutoIdx(ulong ticket) { for(int i = 0; i < ArraySize(g_auTicket); i++) if(g_auTicket[i] == ticket) return i; return -1; }
+
+void AutoSave()
+  {
+   int h = FileOpen(AutoFile(), FILE_WRITE | FILE_TXT | FILE_ANSI);
+   if(h == INVALID_HANDLE) { Print("J Terminal: cannot save the auto trades' trailing rules (", GetLastError(), ")"); return; }
+   for(int i = 0; i < ArraySize(g_auTicket); i++)
+      FileWriteString(h, IntegerToString((long)g_auTicket[i]) + "|" + IntegerToString(g_auSide[i]) + "|" + DoubleToString(g_auEntry[i], 8) + "|"
+                      + DoubleToString(g_auTs[i], 8) + "|" + DoubleToString(g_auTd[i], 8) + "|" + g_auLabel[i] + "\r\n");
+   FileClose(h);
+  }
+
+// The best price of an auto trade since it opened, rebuilt from M1 bars (a sell's ask is the bid low plus today's spread).
+double AutoPeak(ulong ticket, int side, double entry)
+  {
+   if(!PositionSelectByTicket(ticket)) return entry;
+   string sym = PositionGetString(POSITION_SYMBOL);
+   datetime from = (datetime)PositionGetInteger(POSITION_TIME) + 60;
+   double v[], peak = entry;
+   if(side > 0) { if(CopyHigh(sym, PERIOD_M1, from, TimeCurrent(), v) > 0) peak = MathMax(entry, v[ArrayMaximum(v)]); }
+   else if(CopyLow(sym, PERIOD_M1, from, TimeCurrent(), v) > 0)
+      peak = MathMin(entry, v[ArrayMinimum(v)] + SymbolInfoInteger(sym, SYMBOL_SPREAD) * SymbolInfoDouble(sym, SYMBOL_POINT));
+   return peak;
+  }
+
+void AutoAdd(ulong ticket, int side, double entry, double ts, double td, string label, bool save)
+  {
+   if(ticket == 0 || entry <= 0 || td <= 0 || AutoIdx(ticket) >= 0) return;
+   int n = ArraySize(g_auTicket);
+   ArrayResize(g_auTicket, n + 1); ArrayResize(g_auSide, n + 1); ArrayResize(g_auEntry, n + 1); ArrayResize(g_auTs, n + 1);
+   ArrayResize(g_auTd, n + 1); ArrayResize(g_auPeak, n + 1); ArrayResize(g_auLabel, n + 1); ArrayResize(g_auSaid, n + 1);
+   g_auTicket[n] = ticket; g_auSide[n] = side; g_auEntry[n] = entry; g_auTs[n] = ts; g_auTd[n] = td; g_auLabel[n] = label; g_auSaid[n] = 0;
+   g_auPeak[n] = AutoPeak(ticket, side, entry);
+   if(save) AutoSave();
+  }
+
+void AutoRemove(int i)
+  {
+   ArrayRemove(g_auTicket, i, 1); ArrayRemove(g_auSide, i, 1); ArrayRemove(g_auEntry, i, 1); ArrayRemove(g_auTs, i, 1);
+   ArrayRemove(g_auTd, i, 1); ArrayRemove(g_auPeak, i, 1); ArrayRemove(g_auLabel, i, 1); ArrayRemove(g_auSaid, i, 1);
+  }
+
+void AutoLoad()
+  {
+   ArrayResize(g_auTicket, 0); ArrayResize(g_auSide, 0); ArrayResize(g_auEntry, 0); ArrayResize(g_auTs, 0);
+   ArrayResize(g_auTd, 0); ArrayResize(g_auPeak, 0); ArrayResize(g_auLabel, 0); ArrayResize(g_auSaid, 0);
+   if(!FileIsExist(AutoFile())) return;
+   int h = FileOpen(AutoFile(), FILE_READ | FILE_TXT | FILE_ANSI);
+   if(h == INVALID_HANDLE) return;
+   bool gone = false;
+   while(!FileIsEnding(h))
+     {
+      string f[];
+      if(StringSplit(FileReadString(h), '|', f) < 6) continue;
+      ulong t = (ulong)StringToInteger(f[0]);
+      if(!PositionSelectByTicket(t)) { gone = true; continue; }             // closed while the EA was off
+      AutoAdd(t, (int)StringToInteger(f[1]), StringToDouble(f[2]), StringToDouble(f[3]), StringToDouble(f[4]), f[5], false);
+     }
+   FileClose(h);
+   if(gone) AutoSave();
+   g_auMinute = -1;                                                           // trail once straight after a start
+  }
+
+// Every beat: the best price of each auto trade. Each new minute (and once after a start): its stop follows the best
+// price `td` of the entry behind it, once the trade is `ts` of the entry ahead. Only ever tightened. Runs whether or
+// not new trades from J are switched on: a trade that is open keeps its rule.
+void AutoTrail()
+  {
+   if(ArraySize(g_auTicket) == 0) return;
+   bool changed = false;
+   long minute = (long)(TimeCurrent() / 60);
+   bool apply = (minute != g_auMinute);
+   for(int i = ArraySize(g_auTicket) - 1; i >= 0; i--)
+     {
+      ulong t = g_auTicket[i];
+      if(!PositionSelectByTicket(t)) { AutoRemove(i); changed = true; continue; }
+      string sym = PositionGetString(POSITION_SYMBOL);
+      MqlTick tk;
+      if(SymbolInfoTick(sym, tk) && tk.bid > 0)
+         g_auPeak[i] = g_auSide[i] > 0 ? MathMax(g_auPeak[i], tk.bid) : MathMin(g_auPeak[i], tk.ask);
+      if(!apply || !TradeAllowed()) continue;
+      int s = g_auSide[i];
+      double e = g_auEntry[i];
+      if(s * (g_auPeak[i] - e) < e * g_auTs[i]) continue;
+      double ns = RoundToTick(sym, g_auPeak[i] - s * e * g_auTd[i]);
+      double sl = PositionGetDouble(POSITION_SL), tp = PositionGetDouble(POSITION_TP);
+      double half = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_SIZE) / 2.0;
+      if(sl > 0 && s * (ns - sl) <= half) continue;                           // not tighter
+      double gapMin = (double)SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL) * SymbolInfoDouble(sym, SYMBOL_POINT);
+      if((s > 0 && tk.bid - ns < gapMin) || (s < 0 && ns - tk.ask < gapMin)) continue;
+      int digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+      datetime now = TimeCurrent();
+      if(trade.PositionModify(t, ns, tp) && trade.ResultRetcode() == TRADE_RETCODE_DONE)
+        {
+         if(now - g_auSaid[i] >= 60) { g_auSaid[i] = now; JtEvent("trail", g_auLabel[i] + ", auto: stop trailed on " + sym + " #" + IntegerToString((long)t) + " to " + JtNum(ns, digits)); }
+        }
+      else if(now - g_auSaid[i] >= 600)
+        { g_auSaid[i] = now; JtEvent("trail", g_auLabel[i] + ", auto: trailing refused on " + sym + " #" + IntegerToString((long)t) + ": " + trade.ResultRetcodeDescription() + "."); }
+     }
+   if(apply) g_auMinute = minute;
+   if(changed) AutoSave();
   }
 
 //+------------------------------------------------------------------+
@@ -542,6 +658,95 @@ void RunCommand(string &f[], ulong elapsedMs)
 //+------------------------------------------------------------------+
 //| what MT5 reports                                                 |
 //+------------------------------------------------------------------+
+// a|id|symbol|side|risk_pct|entry|signal_time|drift|sl|tp|trail_start|trail_dist|label|ttl_ms  (shares of the price)
+// The same checks as an order from J, plus: the price may be at most `drift` from the signal's entry, and the lot comes
+// from this account's equity, the risk % and the stop distance, rounded down to the lot step and never above the lot
+// limit set in J. When even the smallest lot risks more than twice the chosen %, nothing is opened.
+void RunAuto(string &f[], ulong elapsedMs)
+  {
+   if(ArraySize(f) < 14) { if(ArraySize(f) >= 2) JtResult(f[1], false, 0, "The auto order could not be read. Nothing was sent to the broker.", 0, 0, 0); return; }
+   string id = f[1], sym = f[2], side = f[3], label = f[12];
+   double risk = StringToDouble(f[4]), entry = StringToDouble(f[5]), drift = StringToDouble(f[7]);
+   double slF = StringToDouble(f[8]), tpF = StringToDouble(f[9]), tsF = StringToDouble(f[10]), tdF = StringToDouble(f[11]);
+   long   ttl = StringToInteger(f[13]);
+
+   if(JtFind(g_doneIds, id) >= 0) return;                              // never twice
+   JtPush(g_doneIds, id);
+   if(ArraySize(g_doneIds) > 400) JtDropFirst(g_doneIds, 100);
+
+   if((long)elapsedMs > ttl)           { JtResult(id, false, 0, "Arrived too late. Nothing was sent to the broker.", 0, 0, 0); return; }
+   if(!TradeAllowed())                 { JtResult(id, false, 0, "MT5 does not allow this EA to trade. Turn on Algo Trading.", 0, 0, 0); return; }
+   if(!g_trading)                      { JtResult(id, false, 0, "Trading from J is switched off.", 0, 0, 0); return; }
+   if(side != "buy" && side != "sell") { JtResult(id, false, 0, "Unknown side.", 0, 0, 0); return; }
+   if(risk <= 0 || entry <= 0 || slF <= 0 || tpF <= 0 || drift <= 0) { JtResult(id, false, 0, "The strategy's rule could not be read. Nothing was sent to the broker.", 0, 0, 0); return; }
+   if(!SymbolSelect(sym, true))        { JtResult(id, false, 0, "MT5 does not have " + sym + ".", 0, 0, 0); return; }
+   if(OpenCount() >= g_maxPos)         { JtResult(id, false, 0, "At the limit of open trades set in J.", 0, 0, 0); return; }
+   if(g_dailyLoss > 0)
+     {
+      bool histOk = false;
+      double today = TodayResult(histOk);
+      if(!histOk)               { JtResult(id, false, 0, "MT5 could not read today's history. Nothing was sent.", 0, 0, 0); return; }
+      if(today <= -g_dailyLoss) { JtResult(id, false, 0, "Daily loss limit reached. No new trades today.", 0, 0, 0); return; }
+     }
+   MqlTick tk;
+   if(!SymbolInfoTick(sym, tk) || tk.bid <= 0 || tk.ask <= 0) { JtResult(id, false, 0, "No price for " + sym + ".", 0, 0, 0); return; }
+   int    s = (side == "buy") ? 1 : -1;
+   int    digits = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+   double price = s > 0 ? tk.ask : tk.bid;
+   if(MathAbs(price - entry) / entry > drift + 1e-12)
+     { JtResult(id, false, 0, "The price moved more than " + DoubleToString(drift * 100, 2) + "% from the signal (" + JtNum(entry, digits) + ", now " + JtNum(price, digits) + "). Not opened.", 0, 0, 0); return; }
+
+   double tsz = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_SIZE);
+   double tv = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_VALUE_LOSS);
+   if(tv <= 0) tv = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_VALUE);
+   double step = SymbolInfoDouble(sym, SYMBOL_VOLUME_STEP), vmin = SymbolInfoDouble(sym, SYMBOL_VOLUME_MIN), vmax = SymbolInfoDouble(sym, SYMBOL_VOLUME_MAX);
+   if(tsz <= 0 || tv <= 0) { JtResult(id, false, 0, "MT5 has no tick value for " + sym + ". Nothing was sent.", 0, 0, 0); return; }
+   if(step <= 0) step = 0.01;
+   double perLot = price * slF / tsz * tv;
+   double riskMoney = AccountInfoDouble(ACCOUNT_EQUITY) * risk / 100.0;
+   double lots = MathFloor(riskMoney / perLot / step + 1e-9) * step;
+   string pct = DoubleToString(risk, 2);                                // 0.50 -> 0.5, 1.00 -> 1
+   while(StringFind(pct, ".") >= 0 && (StringSubstr(pct, StringLen(pct) - 1) == "0" || StringSubstr(pct, StringLen(pct) - 1) == "."))
+      pct = StringSubstr(pct, 0, StringLen(pct) - 1);
+   if(lots < vmin)
+     {
+      if(vmin * perLot > 2.0 * riskMoney) { JtResult(id, false, 0, "Account too small for " + pct + "% risk on this trade.", 0, 0, 0); return; }
+      lots = vmin;
+     }
+   lots = MathMin(lots, MathMin(vmax, MathFloor(g_maxLot / step + 1e-9) * step));
+   if(lots < vmin - 1e-9) { JtResult(id, false, 0, "Your largest order set in J is below the smallest lot.", 0, 0, 0); return; }
+   lots = FloorVol(sym, lots);
+   if(!Hedging() && PositionSelect(sym))
+     {
+      bool sameSide = (((ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) == (s > 0));
+      if(!sameSide)                                                   { JtResult(id, false, 0, "A netting account holds the other side of " + sym + ". Not opened.", 0, 0, 0); return; }
+      if(PositionGetDouble(POSITION_VOLUME) + lots > g_maxLot * g_maxPos + 0.0000001) { JtResult(id, false, 0, "This would take the position above the limits set in J.", 0, 0, 0); return; }
+     }
+
+   double sl = RoundToTick(sym, price * (1 - s * slF)), tp = RoundToTick(sym, price * (1 + s * tpF));
+   trade.SetTypeFilling(FillingFor(sym));
+   bool sent = (s > 0) ? trade.Buy(lots, sym, 0.0, sl, tp, "J:" + StringSubstr(id, 0, 8)) : trade.Sell(lots, sym, 0.0, sl, tp, "J:" + StringSubstr(id, 0, 8));
+   bool ok = sent && TradeDone();
+   ulong pos = 0;
+   if(ok)
+     {
+      ulong deal = trade.ResultDeal();
+      if(deal > 0 && HistoryDealSelect(deal)) pos = (ulong)HistoryDealGetInteger(deal, DEAL_POSITION_ID);
+      if(pos == 0) pos = trade.ResultOrder();
+     }
+   double fill = ok ? FillPrice() : 0.0;
+   ReportTrade(id, pos, sent);                                         // before anything else uses `trade` and its result
+   if(!ok || pos == 0 || fill <= 0) return;
+
+   // stop and target from this account's own fill; then the strategy's trailing rule for this ticket
+   double nsl = RoundToTick(sym, fill * (1 - s * slF)), ntp = RoundToTick(sym, fill * (1 + s * tpF));
+   double half = tsz / 2.0;
+   if((MathAbs(nsl - sl) > half || MathAbs(ntp - tp) > half) && PositionSelectByTicket(pos))
+      if(!trade.PositionModify(pos, nsl, ntp))
+         JtEvent("trail", label + ", auto: setting the stop and target from the fill was refused on #" + IntegerToString((long)pos) + ": " + trade.ResultRetcodeDescription() + ".");
+   AutoAdd(pos, s, fill, tsF, tdF, label, true);
+  }
+
 string AccountJson()
   {
    return "{\"login\":" + JtStr(IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN))) + ",\"server\":" + JtStr(AccountInfoString(ACCOUNT_SERVER))
@@ -918,7 +1123,7 @@ void Sync()
    ArrayResize(g_reqSym, 0); ArrayResize(g_reqTf, 0); ArrayResize(g_reqCount, 0);
    bool gotWatch = false;
    bool cfgOk = false;
-   string cmds[];
+   string cmds[], autos[];
    for(int i = 0; i < n; i++)
      {
       string f[];
@@ -941,6 +1146,7 @@ void Sync()
       else if(f[0] == "f" && nf >= 3) { JtPush(g_focusSym, f[1]); JtPush(g_focusTf, f[2]); }
       else if(f[0] == "b" && nf >= 4) { JtPush(g_reqSym, f[1]); JtPush(g_reqTf, f[2]); JtPushI(g_reqCount, (int)StringToInteger(f[3])); }
       else if(f[0] == "c")            JtPush(cmds, recs[i]);
+      else if(f[0] == "a")            JtPush(autos, recs[i]);          // an auto trade of a strategy (J sends these to 1.14+ only)
       else if(f[0] == "h" && nf >= 2)                                 // where J's trade history ends
         {
          long hf = StringToInteger(f[1]);
@@ -957,6 +1163,13 @@ void Sync()
       StringSplit(cmds[i], '|', f);
       if(!cfgOk) { if(ArraySize(f) >= 2) JtResult(f[1], false, 0, "Settings from J could not be read. Nothing was sent to the broker.", 0, 0, 0); continue; }
       RunCommand(f, GetTickCount64() - t0);                           // measured for each one: a slow order before it counts too
+     }
+   for(int i = 0; i < ArraySize(autos); i++)
+     {
+      string f[];
+      StringSplit(autos[i], '|', f);
+      if(!cfgOk) { if(ArraySize(f) >= 2) JtResult(f[1], false, 0, "Settings from J could not be read. Nothing was sent to the broker.", 0, 0, 0); continue; }
+      RunAuto(f, GetTickCount64() - t0);
      }
 
    if(ArraySize(g_res) > 0)         g_nextSync = GetTickCount64();            // a result goes back at once
@@ -1004,6 +1217,7 @@ int OnInit()
    trade.SetAsyncMode(false);
    trade.LogLevel(LOG_LEVEL_ERRORS);
    LoadCfg();
+   AutoLoad();
    g_histFrom = -1; g_histSkipTo = 0; g_histDirty = true;
    g_ready = true;
    EventSetMillisecondTimer(250);
@@ -1022,6 +1236,7 @@ void OnTimer()
   {
    if(!g_ready) return;
    ulong now = GetTickCount64();
+   AutoTrail();
    if(now >= g_nextTrail) { g_nextTrail = now + 1000; Trail(); ShowStatus(); }
    if(now >= g_nextSync) Sync();
   }

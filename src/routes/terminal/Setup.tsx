@@ -1,9 +1,12 @@
 // Linking an MT5 to J, and the limits and trailing rule the EA follows.
 import { useEffect, useState } from "react";
 import { connectionCode, webRequestUrl, type Account, type Settings, type TerminalApi } from "../../lib/terminal/api";
-import { LINK_CODE_MAX } from "../../lib/terminal/math";
+import { LINK_CODE_MAX, pipSizeOf } from "../../lib/terminal/math";
+import { accountNeed, ruleNote, RISK_CHOICES, type AutoStrategy, type AutotradeState } from "../../lib/terminal/autotrade";
+import type { TagColour } from "../../lib/strategy";
+import { StrategyTag } from "../../components/StrategyTag";
 import { copyText } from "../../lib/clipboard";
-import { Toggle } from "../../components/ui";
+import { Notice, Toggle } from "../../components/ui";
 import eaSource from "../../../ea/J_Terminal.mq5?raw";
 import bybitSource from "../../../ea/J_Bybit.mq5?raw";
 import { useUnit } from "./unit";
@@ -112,6 +115,69 @@ function NumRow({ label, hint, value, onSave, step = "any", min = 0 }: { label: 
   );
 }
 
+const money = (v: number, cur: string | undefined) => `${v.toLocaleString("en-US")}${cur ? ` ${cur}` : ""}`;
+
+/** One strategy MT5 can trade by itself: the switch, the risk per trade, its rule in pips and the account it needs. */
+function AutoStrategyRow({ s, currency, busy, onSet }: { s: AutoStrategy; currency: string | undefined; busy: boolean; onSet: (enabled: boolean, risk: number) => void }) {
+  const price = s.symbol ? (s.symbol.ask ?? s.symbol.bid ?? 0) : 0;
+  const pip = s.symbol ? pipSizeOf({ s: s.symbol.symbol, digits: s.symbol.digits ?? 2 }) : 0;
+  const need = accountNeed(s.symbol, s.rule, s.risk_pct);
+  const locked = s.blocker != null && !s.enabled;
+  const name = `Auto-trade ${s.label}`;
+  return (
+    <div className="py-2.5">
+      <div className="flex items-center gap-3">
+        <span className="min-w-0 flex-1">
+          <span className="flex flex-wrap items-center gap-2 text-[14px]">Auto-trade <StrategyTag strategy={{ key: s.key, name: s.label, tag: s.tag as TagColour | null }} /></span>
+          <span className="mt-0.5 block text-[12px] text-muted">{s.blocker ? s.blocker : `Your MT5 opens each ${s.label} signal by itself, sized from your equity, and trails its stop. The signal alone never trades: your limits above still apply.`}</span>
+        </span>
+        <Toggle on={s.enabled} disabled={locked || busy} onChange={(v) => onSet(v, s.risk_pct)} label={name} />
+      </div>
+      <fieldset className="mt-3" disabled={locked || busy}>
+        <legend className="text-[13px] text-muted">Risk per trade, of equity</legend>
+        <div className="mt-1.5 grid max-w-[420px] grid-cols-6 gap-1.5">
+          {RISK_CHOICES.map((r) => (
+            <label key={r} className={`focus-within:ring-2 focus-within:ring-text/60 relative inline-flex h-8 min-w-0 cursor-pointer items-center justify-center rounded-[10px] border px-1 font-mono text-[12.5px] tabular transition ${r === s.risk_pct ? "border-text bg-text text-black" : "border-border text-text hover:bg-surface-2"} ${locked ? "cursor-not-allowed opacity-40" : ""}`}>
+              <input type="radio" name={`risk-${s.key}`} value={r} checked={r === s.risk_pct} onChange={() => onSet(s.enabled, r)} className="sr-only" />
+              {r}%
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <p className="mt-3 text-[12px] leading-relaxed text-muted">{ruleNote(s.rule, price, pip)}</p>
+      <p className="mt-1.5 text-[12px] leading-relaxed text-muted">
+        {need
+          ? `At ${s.risk_pct}% and today's price, the smallest lot (${need.lot}) fits an account from ${money(need.full, currency)}. From ${money(need.half, currency)} it still opens at the smallest lot, risking up to ${+(s.risk_pct * 2).toFixed(2)}%. Below that, each trade is skipped.`
+          : "Add the gold symbol to your watchlist to see the account size this risk needs."}
+      </p>
+    </div>
+  );
+}
+
+function AutoTradeSection({ api, currency }: { api: TerminalApi; currency: string | undefined }) {
+  const [state, setState] = useState<AutotradeState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { let live = true; api.autotrade().then((v) => { if (live) setState(v); }, (e) => { if (live) setError(e instanceof Error ? e.message : "Could not load."); }); return () => { live = false; }; }, [api]);
+  if (!state || state.strategies.length === 0) return error ? <p role="alert" className="text-[13px] text-sell lg:col-span-2">{error}</p> : null;
+  const set = async (key: string, enabled: boolean, risk: number) => {
+    setError(null); setBusy(true);
+    try { await api.autotradeSet(key, enabled, risk); setState(await api.autotrade()); }
+    catch (e) { setError(e instanceof Error ? e.message : "Not saved."); }
+    finally { setBusy(false); }
+  };
+  return (
+    <section className="lg:col-span-2" aria-labelledby="set-auto">
+      <h3 id="set-auto" className="text-[15px] font-medium">Auto trading</h3>
+      {state.paused ? <div className="mt-2"><Notice>Auto trading is paused for everyone while it is tested. Your choice is kept and starts working when the pause ends.</Notice></div> : null}
+      <div className="mt-1 max-w-[640px] divide-y divide-border/60">
+        {state.strategies.map((s) => <AutoStrategyRow key={s.key} s={s} currency={currency} busy={busy} onSet={(en, r) => set(s.key, en, r)} />)}
+      </div>
+      {error ? <p role="alert" className="mt-1 text-[13px] text-sell">{error}</p> : null}
+    </section>
+  );
+}
+
 export function SettingsPanel({ api, settings, account, online, onChanged }: { api: TerminalApi; settings: Settings; account: Account | undefined; online: boolean; onChanged: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [relink, setRelink] = useState(false);
@@ -143,6 +209,7 @@ export function SettingsPanel({ api, settings, account, online, onChanged }: { a
           <NumRow label="Move in steps of, in ATR" hint="The gold EA uses 0.25." value={settings.trail_step_atr} onSave={(v) => save({ trail_step_atr: v })} />
         </div>
       </section>}
+      {bybit ? null : <AutoTradeSection api={api} currency={account?.currency ?? undefined} />}
       {error ? <p role="alert" className="text-[13px] text-sell lg:col-span-2">{error}</p> : null}
       <section className="lg:col-span-2" aria-labelledby="set-link">
         <h3 id="set-link" className="text-[15px] font-medium">{name} link</h3>

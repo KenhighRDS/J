@@ -1,5 +1,6 @@
 // The terminal page's talk with J: one poll for everything on screen, and one call per action.
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { AutoTickets, AutotradeState } from "./autotrade";
 import { supabase, supabaseAnonKey, supabasePublishableKey, supabaseUrl } from "../supabase";
 import type { Bar } from "./types";
 import { tidy, type Drawing } from "./draw";
@@ -76,6 +77,11 @@ export const api = {
   /** which account the page is on, and which are linked */
   venues: () => rpc<Venues>("terminal_venues"),
   useVenue: (venue: Venue) => rpc<null>("terminal_use", { p_venue: venue }),
+  /** Auto trading of a strategy (Gold Breakout): available or why not, the member's choice, and their gold price */
+  autotrade: () => rpc<AutotradeState>("autotrade_state"),
+  autotradeSet: (channel: string, enabled: boolean, risk: number) => rpc<null>("autotrade_set", { p_channel: channel, p_enabled: enabled, p_risk: risk }),
+  /** the auto trades of the account the page is on, by MT5 position ticket */
+  autoTickets: () => rpc<AutoTickets>("terminal_auto_tickets"),
   /** Bybit: leverage of a contract, both sides */
   leverage: (symbol: string, leverage: number) => rpc<string>("terminal_leverage", { p_symbol: symbol, p_leverage: leverage }),
 };
