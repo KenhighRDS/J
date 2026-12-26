@@ -2,20 +2,20 @@
 
 ## 1. Strategy channels in the database
 
-- [ ] 1.1 New migration:
+- [x] 1.1 New migration:
   - add `ea_sources.channel_key` (nullable, references `signal_channels`) and `signals.channel_key`;
   - backfill `signals.channel_key` from `channel_for_symbol(base_symbol)`;
   - add a `tag` column to `signal_channels`;
   - insert `gold_breakout` ("Gold Breakout", kind forex, empty symbols, off by default) and relabel `gold` to "Gold Retrace".
   
   Verify: the DB test (`bash supabase/tests/run.sh` through `su postgres`) passes, and the new assertions check that the `gold` key, switches and signals are unchanged.
-- [ ] 1.2 Change `signal_create_receipts` to use the source's channel when set, else the symbol's channel; store it on the signal.
+- [x] 1.2 Change `signal_create_receipts` to use the source's channel when set, else the symbol's channel; store it on the signal.
   
   Verify with assertions:
   - a tied source reaches only Gold Breakout members;
   - an untied XAUUSD source reaches Gold Retrace members as before;
   - test signals still reach admins only.
-- [ ] 1.3 Add an admin function to tie or untie a source to a channel (refuses an unknown channel). Verify: assertions cover tie, untie, unknown channel and a non-admin refused.
+- [x] 1.3 Add an admin function to tie or untie a source to a channel (refuses an unknown channel). Verify: assertions cover tie, untie, unknown channel and a non-admin refused.
 
 ## 2. Strategy names everywhere a member looks
 

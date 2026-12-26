@@ -255,6 +255,58 @@ do $$ declare sid uuid; n integer; begin
   perform public.signal_create_receipts(sid);
   assert (select count(*) from public.receipts where signal_id = sid) = 1 and not exists (select 1 from public.signal_channels where key = 'btcusd'), 'test signals go to admins and create no channel';
 end $$;
+
+-- ---------- strategy channels: Gold Breakout apart from Gold Retrace ----------
+do $$ declare sid uuid; src uuid; old uuid; begin
+  assert (select label from public.signal_channels where key = 'gold') = 'Gold Retrace', 'the gold channel is shown as Gold Retrace';
+  assert (select default_enabled from public.signal_channels where key = 'gold_breakout') = false and (select symbols from public.signal_channels where key = 'gold_breakout') = '{}', 'Gold Breakout: off by default, no symbols';
+  assert public.channel_for_symbol('XAUUSD') = 'gold', 'a symbol never lands in Gold Breakout by itself';
+  update public.user_channels set enabled = true where user_id = '44444444-4444-4444-4444-444444444444' and channel_key = 'gold';
+  insert into public.ea_sources (name, api_key_hash, channel_key) values ('Gold Breakout EA', 'h-gb', 'gold_breakout') returning id into src;
+  insert into public.ea_sources (name, api_key_hash) values ('XAU Retrace test', 'h-xau') returning id into old;
+  -- tied source: only members with Gold Breakout (the admin has it; the member only has Gold Retrace)
+  insert into public.signals (ea_source_id, symbol, base_symbol, direction, order_type, entry, pip_size) values (src, 'XAUUSD', 'XAUUSD', 'buy', 'market', 3600, 0.1) returning id into sid;
+  perform public.signal_create_receipts(sid);
+  assert exists (select 1 from public.receipts where signal_id = sid and user_id = '11111111-1111-1111-1111-111111111111'), 'Gold Breakout reaches the admin';
+  assert not exists (select 1 from public.receipts where signal_id = sid and user_id = '44444444-4444-4444-4444-444444444444'), 'Gold Breakout does not reach a Gold Retrace member';
+  assert (select channel_key from public.signals where id = sid) = 'gold_breakout' and (select strategy from public.signals where id = sid) = 'Gold Breakout', 'the signal keeps its channel and strategy name';
+  insert into public.user_channels (user_id, channel_key, enabled) values ('44444444-4444-4444-4444-444444444444', 'gold_breakout', true);
+  insert into public.signals (ea_source_id, symbol, base_symbol, direction, order_type, entry, pip_size) values (src, 'XAUUSD', 'XAUUSD', 'sell', 'market', 3610, 0.1) returning id into sid;
+  perform public.signal_create_receipts(sid);
+  assert exists (select 1 from public.receipts where signal_id = sid and user_id = '44444444-4444-4444-4444-444444444444'), 'switched on: the member gets Gold Breakout';
+  -- untied source: the symbol's channel, as before
+  insert into public.signals (ea_source_id, symbol, base_symbol, direction, order_type, entry, pip_size) values (old, 'XAUUSDm', 'XAUUSD', 'buy', 'market', 3600, 0.1) returning id into sid;
+  perform public.signal_create_receipts(sid);
+  assert (select channel_key from public.signals where id = sid) = 'gold' and (select strategy from public.signals where id = sid) = 'Gold Retrace', 'untied XAUUSD goes to Gold Retrace';
+  assert exists (select 1 from public.receipts where signal_id = sid and user_id = '44444444-4444-4444-4444-444444444444'), 'and reaches Gold Retrace members';
+  -- a symbol-only channel keeps no strategy name
+  insert into public.signals (ea_source_id, symbol, base_symbol, direction, order_type, entry, pip_size) values (old, 'USDJPY', 'USDJPY', 'buy', 'market', 150, 0.01) returning id into sid;
+  perform public.signal_create_receipts(sid);
+  assert (select strategy from public.signals where id = sid) is null, 'USDJPY stays USDJPY';
+  -- a test signal from a tied source: admins only, still named
+  insert into public.signals (ea_source_id, symbol, base_symbol, direction, order_type, entry, pip_size, is_test) values (src, 'XAUUSD', 'XAUUSD', 'buy', 'market', 3600, 0.1, true) returning id into sid;
+  perform public.signal_create_receipts(sid);
+  assert (select count(*) from public.receipts where signal_id = sid) = 1 and (select strategy from public.signals where id = sid) = 'Gold Breakout', 'test: admins only, named';
+  -- leave the member's switches as the blocks below expect them
+  update public.user_channels set enabled = false where user_id = '44444444-4444-4444-4444-444444444444' and channel_key = 'gold';
+  delete from public.user_channels where user_id = '44444444-4444-4444-4444-444444444444' and channel_key = 'gold_breakout';
+end $$;
+-- tying a source: admins only, known channels only
+set role authenticated; set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+do $$ declare src uuid; begin
+  select id into src from public.ea_sources where name = 'XAU Retrace test';
+  perform public.admin_set_ea_channel(src, 'gold_breakout');
+  assert (select channel_key from public.ea_sources where id = src) = 'gold_breakout', 'admin ties a source';
+  begin perform public.admin_set_ea_channel(src, 'nope'); raise exception 'an unknown channel was accepted'; exception when sqlstate 'P0001' then null; end;
+  assert (select channel_key from public.ea_sources where id = src) = 'gold_breakout', 'a refused change keeps the previous channel';
+  perform public.admin_set_ea_channel(src, null);
+  assert (select channel_key from public.ea_sources where id = src) is null, 'admin unties a source';
+end $$;
+set request.jwt.claim.sub = '44444444-4444-4444-4444-444444444444';
+do $$ begin
+  begin perform public.admin_set_ea_channel((select id from public.ea_sources limit 1), null); raise exception 'a member tied a source'; exception when insufficient_privilege then null; end;
+end $$;
+reset role;
 set role authenticated; set request.jwt.claim.sub = '44444444-4444-4444-4444-444444444444';
 do $$ begin
   assert public.my_channels() = '{usdjpy}', 'my channels: what is on for me';
